@@ -1,9 +1,10 @@
-import { arenaInfo, ARENAS, BUILD_VERSION, CLASSES, todayChallenge, type ClassId } from '@orange/shared';
+import { arenaInfo, ARENAS, BUILD_VERSION, CLASS_LIST, CLASSES, todayChallenge, type ClassId } from '@orange/shared';
 import { copyText } from '../hud/hud';
 import type { LeaderboardWindow, PilotProfile, ServerApi } from '../net/api';
 import { resetSettings, saveSettings, settings, touchMode, type Settings } from '../settings';
 
 export interface MainMenuActions {
+  offline: boolean;
   quickPlay: () => void;
   /** join today's daily challenge room */
   daily: () => void;
@@ -63,6 +64,9 @@ function button(parent: HTMLElement, label: string, sub: string, onClick: () => 
 
 /** Main menu, pause menu, settings and status screens (DOM overlay). */
 export class Menu {
+  previewMap = false;
+  yaw = 0;
+  pitch = 0;
   private root: HTMLDivElement;
   private panel: HTMLDivElement;
   private back: (() => void) | null = null;
@@ -94,6 +98,7 @@ export class Menu {
 
   private open(screen: string): HTMLDivElement {
     this.screen = screen;
+    this.root.classList.toggle('launch', screen === 'main');
     this.isOpen = true;
     this.root.classList.remove('hidden');
     this.panel.innerHTML = '';
@@ -118,53 +123,108 @@ export class Menu {
   goBack(): boolean { if (!this.back) return false; const b = this.back; this.back = null; b(); return true; }
 
   showMain(a: MainMenuActions, roomFromUrl: string | null): void {
-    const p = this.open('main');
+    if (!CLASS_LIST.some((c) => c.id === settings.lastClass)) settings.lastClass = 'dart';
+    const layout = this.open('main');
+    const p = h('div', 'flight-menu', layout);
     this.back = null;
-    h('h1', '', p, 'PROJECT <span class="orange">ORANGE</span>');
-    h('div', 'sub', p, 'Six-degrees-of-freedom arena combat.');
+    h('h1', '', p, '<span>Project</span> <strong>Orange</strong>');
     const pres = h('div', 'presence', p, esc(this.presenceText ?? ''));
     pres.classList.toggle('hidden', !this.presenceText);
-    // name + map: stacked normally, side by side on short (phone landscape) screens
     const fields = h('div', 'fields', p);
     const commit = this.nameRow(fields);
 
     const map = arenaInfo(settings.arena);
     const mapRow = h('div', 'row', fields);
-    h('label', '', mapRow, 'First map');
+    h('label', '', mapRow, 'Arena').htmlFor = 'map-select';
     const sel = h('select', '', mapRow) as HTMLSelectElement;
     for (const m of ARENAS) { const o = h('option', '', sel, esc(m.name)) as HTMLOptionElement; o.value = m.id; }
+    sel.id = 'map-select';
     sel.value = map.id;
     sel.addEventListener('change', () => {
       commit();
       settings.arena = sel.value; saveSettings();
+      this.previewMap = true;
       a.mapChanged(sel.value);
       this.showMain(a, roomFromUrl);
     });
-    h('div', 'sub map-blurb', p, `${esc(map.blurb)} · maps rotate every match`);
 
     const toMain = () => this.showMain(a, roomFromUrl);
     const list = h('div', 'main-btns', p);
-    if (roomFromUrl) button(list, `Join room ${roomFromUrl}`, 'Private match from your invite link', () => { commit(); a.joinPrivate(roomFromUrl); }, true);
-    button(list, 'Quick Match', this.regionText || 'Join the fullest public match', () => { commit(); a.quickPlay(); }, !roomFromUrl);
-    const today = todayChallenge();
-    button(list, 'Daily challenge', `${DAILY_MODES[today.mode]} — ${DAILY_BLURB[today.mode]} · same seed for everyone today`, () => { commit(); a.daily(); });
-    button(list, 'Ranked', '1v1 duels · rank ladder · season 1', () => { commit(); this.showRanked(a, toMain); });
-    button(list, 'Practice vs bots', `Starts on ${map.name} · offline · ${settings.botSkill} bots · pausable`, () => { commit(); a.practice(); });
-    button(list, 'Private match', `Starts on ${map.name} · create a room or join by code`, () => { commit(); this.showPrivate(a, toMain); });
+    const { offline } = a;
+    if (!offline) {
+      if (roomFromUrl) button(list, `Join room ${roomFromUrl}`, 'Private match from your invite link', () => { commit(); a.joinPrivate(roomFromUrl); }, true);
+      button(list, 'Quick Match', this.regionText || 'Join the fullest public match', () => { commit(); a.quickPlay(); }, !roomFromUrl);
+      const today = todayChallenge();
+      button(list, 'Daily challenge', `${DAILY_MODES[today.mode]} — ${DAILY_BLURB[today.mode]} · same seed for everyone today`, () => { commit(); a.daily(); });
+      button(list, 'Ranked', '1v1 duels · rank ladder · season 1', () => { commit(); this.showRanked(a, toMain); });
+    }
+    button(list, 'Practice vs bots', `${map.name} · offline · ${settings.botSkill} bots`, () => { commit(); a.practice(); }, offline);
+    if (!offline) button(list, 'Private match', `Starts on ${map.name} · create a room or join by code`, () => { commit(); this.showPrivate(a, toMain); });
     const more = h('div', 'btn-row', p);
-    button(more, 'Leaderboards', '', () => { commit(); this.showLeaderboards(a, toMain); });
-    button(more, 'Profile', '', () => { commit(); this.showProfile(a, toMain); });
+    if (offline) {
+      button(more, 'Flight controls', '', () => { commit(); this.showControls(toMain); });
+    } else {
+      button(more, 'Leaderboards', '', () => { commit(); this.showLeaderboards(a, toMain); });
+      button(more, 'Profile', '', () => { commit(); this.showProfile(a, toMain); });
+    }
     button(more, 'Settings', '', () => { commit(); this.showSettings(toMain); });
-    h('div', 'sub menu-hint', p, '↑ ↓ choose · Enter select · Esc back');
-    h('div', 'sub', p, `<span style="font-size:11px">Build ${BUILD_VERSION} · ${__BUILD_TIME__}</span>`).style.marginTop = '4px';
+    h('div', 'build-id', p, `Build ${BUILD_VERSION}`).title = __BUILD_TIME__;
+    const stage = h('div', 'stage', layout);
+    const tabs = h('div', 'stage-tabs', stage);
+    const hangar = h('button', '', tabs, 'Hangar');
+    const scout = h('button', '', tabs, 'Arena preview');
+    const orbit = h('div', 'orbit', stage);
+    orbit.onpointerdown = (e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      orbit.setPointerCapture(e.pointerId);
+      let x = e.clientX, y = e.clientY;
+      orbit.onpointermove = (move) => {
+        if (move.pointerId !== e.pointerId) return;
+        this.yaw += (move.clientX - x) * .012;
+        this.pitch = Math.max(-1.7, Math.min(1.12, this.pitch + (move.clientY - y) * .01));
+        x = move.clientX; y = move.clientY;
+      };
+    };
+    orbit.onlostpointercapture = () => { orbit.onpointermove = null; };
+    const readout = h('div', 'readout', stage);
+    const info = h('div', 'ship-data', readout);
+    info.setAttribute('aria-live', 'polite');
+    const roster = h('div', 'ship-list', readout);
+    const choices = CLASS_LIST.map((c) => {
+      const b = h('button', '', roster, `<span>0${c.index + 1}</span>${esc(c.name)}`);
+      b.onclick = () => {
+        if (settings.lastClass !== c.id) {
+          settings.lastClass = c.id; saveSettings();
+        }
+        this.yaw = this.pitch = 0;
+        display(false);
+      };
+      return b;
+    });
+    const display = (preview: boolean) => {
+      this.previewMap = preview;
+      hangar.setAttribute('aria-pressed', String(!preview));
+      scout.setAttribute('aria-pressed', String(preview));
+      orbit.classList.toggle('hidden', preview);
+      const c = CLASSES[settings.lastClass];
+      for (const cls of CLASS_LIST) choices[cls.index]!.setAttribute('aria-pressed', String(cls === c));
+      info.innerHTML = preview
+        ? `<div><small>Arena</small><b>${esc(map.name)}</b></div><p>${esc(map.blurb)}</p>`
+        : `<div><small>${esc(c.faction)} &nbsp; / &nbsp; ${esc(c.archetype)}</small><b>${esc(c.name)}</b></div>
+           <div class="specs"><span>Speed<strong>${c.maxSpeed.fwd} <i>m/s</i></strong></span>
+           <span>Hull<strong>${c.hull}</strong></span><span>Shield<strong>${c.shield}</strong></span></div>`;
+    };
+    hangar.onclick = () => display(false);
+    scout.onclick = () => display(true);
+    display(this.previewMap);
   }
 
   /** Pilot name field; returns a commit() that saves what's typed (call before leaving the screen). */
   private nameRow(p: HTMLElement): () => void {
     const row = h('div', 'row', p);
-    h('label', '', row, 'Pilot name');
+    h('label', '', row, 'Pilot name').htmlFor = 'pilot-name';
     const name = h('input', '', row) as HTMLInputElement;
-    name.type = 'text'; name.maxLength = 16; name.placeholder = 'Pilot'; name.value = settings.name;
+    name.id = 'pilot-name'; name.type = 'text'; name.maxLength = 16; name.placeholder = 'Pilot'; name.value = settings.name;
     const commit = () => { settings.name = name.value.trim().slice(0, 16); saveSettings(); };
     name.addEventListener('change', commit);
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { commit(); name.blur(); } });
