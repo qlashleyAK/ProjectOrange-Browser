@@ -16,6 +16,7 @@ import { presenceTabId, serverApi } from './net/api';
 import { WorkerTransport, WsTransport } from './net/transport';
 import { CameraRig } from './render/camera';
 import { Effects } from './render/effects';
+import { Hangar } from './render/hangar';
 import { LightRig } from './render/lights';
 import { CheckpointRenderer } from './render/checkpoints';
 import { PowerupRenderer } from './render/powerups';
@@ -33,6 +34,7 @@ const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as
 const canvas = $<HTMLCanvasElement>('#game');
 const hudEl = $<HTMLDivElement>('#hud');
 const bootEl = $<HTMLDivElement>('#boot');
+const standalone = import.meta.env.MODE === 'standalone' || location.protocol === 'file:';
 
 // ------------------------------------------------------------------ regions
 const REGIONS: string[] = ((import.meta.env.VITE_REGIONS as string | undefined) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -92,6 +94,7 @@ async function boot(): Promise<void> {
   const hud = new Hud(hudEl);
   hud.setVisible(false);
   const menu = new Menu(hudEl);
+  const hangar = new Hangar(renderer.scene.environment);
   const touch = new TouchControls(hudEl, input, { menu: () => openPause(), scoreboard: (on) => { hud.showScoreboard = on; } });
   const applyControlScheme = () => document.body.classList.toggle('touch-ui', touchMode());
   applyControlScheme();
@@ -105,7 +108,7 @@ async function boot(): Promise<void> {
       .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.('landscape'))
       .catch(() => { /* not allowed here (iOS Safari): the rotate hint covers it */ });
   };
-  const regionPing = pingRegions();
+  const regionPing = standalone ? Promise.resolve(null) : pingRegions();
 
   await physics;
   const t0 = performance.now();
@@ -204,6 +207,7 @@ async function boot(): Promise<void> {
 
   const showMain = () => {
     menu.showMain({
+      offline: standalone,
       quickPlay: () => void startOnline('quick', null),
       daily: () => void startOnline('daily', null),
       practice: () => startPractice(),
@@ -269,6 +273,8 @@ async function boot(): Promise<void> {
 
   const beginSession = (s: Session) => {
     session = s;
+    renderer.camera.clearViewOffset();
+    hud.selectedClass = settings.lastClass;
     hud.setVisible(true);
     hud.inviteLink = inviteLink();
     camRig.reset();
@@ -299,7 +305,7 @@ async function boot(): Promise<void> {
     }
     if (!connecting) return;
     if (kind === 'private' && code) history.replaceState(null, '', `${location.pathname}?room=${code}`);
-    const cls = settings.firstVisit ? 'dart' : settings.lastClass;
+    const cls = settings.lastClass;
     const src = new OnlineSource(arena, input, settings.name || 'Pilot', cls, {
       makeTransport: () => new WsTransport(wsUrl(region.origin, code, kind === 'private', settings.arena, kind === 'daily')),
       offline: false,
@@ -314,10 +320,10 @@ async function boot(): Promise<void> {
   const startPractice = (mainThread = false) => {
     audio.unlock();
     mobileFullscreen();
-    const cls: ClassId = settings.firstVisit ? 'dart' : settings.lastClass;
+    const cls: ClassId = settings.lastClass;
     const map = arenaById(settings.arena);
     let src: ViewSource;
-    if (!mainThread && typeof Worker !== 'undefined') {
+    if (!mainThread && !standalone && typeof Worker !== 'undefined') {
       connecting = true;
       menu.showMessage('Starting practice…', 'Spinning up bots');
       src = new OnlineSource(map, input, settings.name || 'Pilot', cls, {
@@ -419,6 +425,9 @@ async function boot(): Promise<void> {
   const viewMap = new Map<number, ShipView>();
   let last = performance.now();
   let fpsAvg = 60;
+  let previewTime = 0;
+  let previewArena: ArenaData | null = null;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
   const frame = (nowMs: number) => {
     requestAnimationFrame(frame);
@@ -429,19 +438,38 @@ async function boot(): Promise<void> {
 
     touch.setVisible(!!s && !menu.isOpen && touchMode());
     if (!s) {
-      // menu backdrop: a slow drift through the hub (or the first room of other maps)
-      const t = nowMs / 1000 * 0.05;
-      const bd = arena.blueprint.atmosphere?.backdrop;
-      if (bd) {
-        renderer.camera.position.set(bd.target.x + Math.cos(t) * bd.radius, bd.target.y + bd.height + Math.sin(t * 0.7) * 12, bd.target.z + Math.sin(t) * bd.radius);
+      if (menu.screen === 'main' && !menu.previewMap) {
+        previewArena = null;
+        hangar.update(settings.lastClass, menu.yaw, menu.pitch, nowMs / 1000);
+        renderer.render(dt, hangar);
+        audio.update(dt);
+        return;
+      }
+      // Open each orbit on a landmark and keep the subject clear of the menu.
+      if (previewArena !== arena) { previewArena = arena; previewTime = 0; }
+      if (!reducedMotion.matches) previewTime += dt;
+      const t = previewTime * .05;
+      const id = arena.blueprint.id;
+      const bd = arena.blueprint.atmosphere?.backdrop ?? (id === 'tower' ? { target: { x: 0, y: -88, z: 0 }, radius: 88, height: 4 } : null);
+      if (id === 'forest') {
+        // The moon rises just over the spire, above the opening in the canopy.
+        const a = .97 + .48 * Math.sin(t);
+        renderer.camera.position.set(170 * Math.cos(a), -38 + 16 * Math.sin(t), 170 * Math.sin(a));
+        renderer.camera.lookAt(0, 0, 0);
+      } else if (bd) {
+        renderer.camera.position.set(bd.target.x + Math.cos(t) * bd.radius, bd.target.y + bd.height + 5 + Math.sin(t * .7) * 4, bd.target.z + Math.sin(t) * bd.radius);
         renderer.camera.lookAt(bd.target.x, bd.target.y, bd.target.z);
       } else {
         const hub = arena.blueprint.rooms.find((r) => r.id === 'hub') ?? arena.blueprint.rooms[0]!;
         const orbit = hub.id === 'hub' ? 0.32 : 0.4;
-        renderer.camera.position.set(hub.center.x + Math.cos(t) * hub.size.x * orbit, hub.center.y + Math.sin(t * 0.7) * 12, hub.center.z + Math.sin(t) * hub.size.z * orbit);
+        const angle = t + (id === 'gyre' ? .2 : .59);
+        const height = id === 'gyre' ? 27 : 8;
+        renderer.camera.position.set(hub.center.x + Math.cos(angle) * hub.size.x * orbit, hub.center.y + height + Math.sin(t * .7) * 6, hub.center.z + Math.sin(angle) * hub.size.z * orbit);
         renderer.camera.lookAt(hub.center.x, hub.center.y, hub.center.z);
       }
-      renderer.setHorizontalFov(settings.fov);
+      const portrait = innerWidth < 760 && innerHeight >= innerWidth;
+      renderer.camera.setViewOffset(innerWidth, innerHeight, portrait ? 0 : -.18 * innerWidth, (portrait ? .31 : .09) * innerHeight, innerWidth, innerHeight);
+      renderer.setHorizontalFov(portrait ? 69 : 98);
       const place = arenaView.updateVisibility(renderer.camera.position);
       lights.updateStatic(place, renderer.camera.position);
       lights.updateDynamic(effects.lightRequests, renderer.camera.position);
