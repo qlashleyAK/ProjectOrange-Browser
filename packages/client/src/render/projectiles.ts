@@ -225,6 +225,33 @@ export class MissileRenderer {
   }
 }
 
+/** Paired folded leaves with pale midribs, cut from one indexed mesh. */
+function citrusLeaves(): THREE.BufferGeometry {
+  const points: number[] = [], colors: number[] = [], indices: number[] = [];
+  for (const side of [1, -1]) {
+    const size = side === 1 ? 1 : .72;
+    for (let i = 0; i <= 6; i++) {
+      const t = i / 6, arch = Math.sin(Math.PI * t);
+      const base = points.length / 3;
+      for (const across of [-1, -.075, .075, 1]) {
+        const fold = Math.abs(across);
+        const width = across * (.235 * arch + .004);
+        points.push(side * t * size, .78 + t * .39 + (.31 - .11 * fold) * arch + width * side * .5,
+          width * size + t * .22);
+        const color = new THREE.Color(fold < .1 ? 0xc8f381 : across < 0 ? 0x70d343 : 0x3cab47);
+        colors.push(...color.multiplyScalar(.55 + .6 * t).toArray());
+      }
+      if (i > 0) for (let j = base; j < base + 3; j++) indices.push(j-4,j,j+1,j-4,j+1,j-3);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 /** Oranges: emissive core + halo + gentle bob/spin. Drops blink during their last seconds. */
 export class PickupRenderer {
   private cores: THREE.InstancedMesh;
@@ -232,10 +259,33 @@ export class PickupRenderer {
   private leaves: THREE.InstancedMesh;
 
   constructor(scene: THREE.Scene) {
-    const core = new THREE.IcosahedronGeometry(1, 2);
-    this.cores = new THREE.InstancedMesh(core, new THREE.MeshStandardMaterial({
-      color: ORANGE_HEX, emissive: ORANGE_HEX, emissiveIntensity: 2.2, roughness: 0.45, metalness: 0,
-    }), 128);
+    const core = new THREE.SphereGeometry(1, 32, 14);
+    const position = core.getAttribute('position');
+    for (let i = 0; i < position.count; i++) {
+      const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+      const rib = 1 + .018 * Math.cos(8 * Math.atan2(z, x)) * y * y;
+      position.setXYZ(i, x * rib, y * (.94 - .14 * Math.pow(y, 24)), z * rib);
+    }
+    core.computeVertexNormals();
+    const peel = new THREE.MeshStandardMaterial({
+      color: ORANGE_HEX, emissive: ORANGE_HEX, emissiveIntensity: 1.35, roughness: .52,
+    });
+    peel.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vPeel;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPeel = position;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vPeel;')
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+          float rim = 1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+          float shade = smoothstep(-.97,.93,vPeel.y);
+          float pores = sin(97.*vPeel.x+vPeel.z*26.) * sin(122.*vPeel.y+vPeel.z*88.);
+          float closeUp = 1.-smoothstep(.009,.04,length(fwidth(vPeel)));
+          totalEmissiveRadiance *= mix(vec3(.65,.28,.08),vec3(1.38,1.44,1.),shade) + pores*closeUp*.09;
+          totalEmissiveRadiance += vec3(1.7,.48,.046)*rim*rim*rim;
+        `);
+    };
+    this.cores = new THREE.InstancedMesh(core, peel, 128);
     this.cores.frustumCulled = false;
     const haloTex = (() => {
       const c = document.createElement('canvas'); c.width = c.height = 64;
@@ -249,9 +299,9 @@ export class PickupRenderer {
       map: haloTex, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, color: new THREE.Color(1.6, 1.6, 1.6),
     }), 128);
     this.halos.frustumCulled = false;
-    const leaf = new THREE.ConeGeometry(0.22, 0.5, 5);
-    leaf.translate(0, 1.1, 0);
-    this.leaves = new THREE.InstancedMesh(leaf, new THREE.MeshStandardMaterial({ color: 0x2e8a3a, roughness: 0.6 }), 128);
+    this.leaves = new THREE.InstancedMesh(citrusLeaves(), new THREE.MeshStandardMaterial({
+      vertexColors: true, emissive: 0x123808, roughness: .55, side: THREE.DoubleSide,
+    }), 128);
     this.leaves.frustumCulled = false;
     this.cores.count = this.halos.count = this.leaves.count = 0;
     scene.add(this.cores, this.halos, this.leaves);

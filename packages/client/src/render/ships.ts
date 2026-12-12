@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BULWARK_DISTANCE, BULWARK_RADIUS, CLASSES, POWERUP_KINDS, POWERUPS, type PowerupKind } from '@orange/shared';
+import { EngineWake } from './wake';
 import { accentColor, cloakMaterial } from '../ships/materials';
 import { buildShip, type ShipModel } from '../ships/models';
 import type { ShipView } from '../view';
@@ -39,11 +40,14 @@ function plumeMaterial(color: THREE.Color, seed: number): PlumeMaterial {
         float core = pow(facing, 3.0);
         float along = clamp(vAlong, 0.0, 1.0);
         float fade = pow(1.0 - along, 1.5) * smoothstep(0.0, 0.06, along + 0.02);
-        float diamonds = 0.82 + 0.18 * sin(along * 26.0 - uTime * 38.0 + uSeed);
+        float knot = pow(.5 + .5*cos(along*27. - uTime*5. + uSeed), 4.);
+        float diamonds = .76 + .49*knot;
+        float jet = exp(-along*4.8);
         float flicker = 0.9 + 0.1 * sin(uTime * 53.0 + uSeed * 3.1);
         vec3 col = mix(uColor, vec3(max(uColor.r, max(uColor.g, uColor.b))), core * (1.0 - along) * 0.85);
         float a = fade * (0.18 + 0.82 * core) * diamonds * flicker * uOpacity;
-        gl_FragColor = vec4(col * a, a);
+        col += vec3(.55,.76,1.) * (jet + .48*knot);
+        gl_FragColor = vec4(col, a);
       }`,
   }) as PlumeMaterial;
 }
@@ -68,7 +72,7 @@ function bulwarkMaterial(): THREE.ShaderMaterial {
       float h21(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
       void main() {
         float r = length(vP) / ${BULWARK_RADIUS.toFixed(2)};
-        float edge = smoothstep(1.0, 0.92, r);
+        float edge = 1.0 - smoothstep(0.93, 1.0, r);
         float h = hexLine(vP * 1.4);
         float ripple = uRipple * (0.5 + 0.5 * sin(r * 30.0 - uTime * 25.0));
         float crack = step(uHealth + 0.15, h21(floor(vP * 1.4))) * 0.8;
@@ -116,6 +120,7 @@ interface Entry {
   key: string;
   root: THREE.Group;
   plumes: THREE.Mesh[];
+  wake: EngineWake;
   plumeMat: PlumeMaterial;
   plumeBase: THREE.Color;
   aura: THREE.Mesh;
@@ -169,6 +174,8 @@ export class ShipRenderer {
     const faction = CLASSES[v.classId].faction;
     const base = new THREE.Color(faction === 'machine' ? 0xc04bff : 0x9fe8ff).lerp(accent, 0.25);
     const plumeMat = plumeMaterial(base.multiplyScalar(2.5), v.id * 1.7);
+    const wake = new EngineWake(model.engines, plumeMat.uniforms.uColor.value);
+    this.group.add(wake.mesh);
     const plumes = model.engines.map((a) => {
       const p = new THREE.Mesh(plumeGeo, plumeMat);
       p.position.copy(a.position);
@@ -190,7 +197,7 @@ export class ShipRenderer {
     root.add(aura);
     this.group.add(root);
     return {
-      view: v, model, key: `${v.classId}:${v.accent}`, root, plumes, plumeMat, plumeBase: plumeMat.uniforms.uColor.value.clone(), aura, auraKind: null, auraT: 0, moteT: 0,
+      view: v, model, key: `${v.classId}:${v.accent}`, root, plumes, wake, plumeMat, plumeBase: plumeMat.uniforms.uColor.value.clone(), aura, auraKind: null, auraT: 0, moteT: 0,
       bulwark, bubble, cloakMat: cloakMaterial(), cloakOn: false,
       smokeT: 0, rcsT: 0, lastPos: new THREE.Vector3(v.pos.x, v.pos.y, v.pos.z), wasBulwark: false,
     };
@@ -200,6 +207,7 @@ export class ShipRenderer {
     this.group.remove(e.root);
     e.model.dispose();
     e.plumeMat.dispose();
+    e.wake.dispose();
     e.bulwark.geometry.dispose();
     (e.bulwark.material as THREE.Material).dispose();
     e.bubble.geometry.dispose();
@@ -272,7 +280,7 @@ export class ShipRenderer {
       e.view = v;
       const visible = v.alive && !v.cloaked && !(v.isLocal && this.hideLocal);
       e.root.visible = visible;
-      if (!visible) continue;
+      if (!visible) { e.wake.clear(); continue; }
       e.root.position.set(v.pos.x, v.pos.y, v.pos.z);
       e.root.quaternion.set(v.rot.x, v.rot.y, v.rot.z, v.rot.w);
       e.model.animate(t);
@@ -292,7 +300,7 @@ export class ShipRenderer {
 
       // hull shader uniforms
       const dmg = v.hullFrac < 0.5 ? Math.min(1, (0.5 - v.hullFrac) * 2 + 0.2) : 0;
-      for (const m of [e.model.mats.hull, e.model.mats.dark]) { m.userData.uniforms.uDamage.value = dmg; m.userData.uniforms.uTime.value = t; }
+      e.model.mats.hull.userData.uniforms.uDamage.value = e.model.mats.dark.userData.uniforms.uDamage.value = dmg;
 
       // engine plumes: length ∝ forward motion, +60% when boosting, off while cloaked
       const def = CLASSES[v.classId];
@@ -310,6 +318,8 @@ export class ShipRenderer {
       e.plumeMat.uniforms.uOpacity.value = v.boosting ? 1 : 0.8;
       e.plumeMat.uniforms.uTime.value = t;
       this.updateAura(e, v, dt, t);
+      if (v.shimmer || !this.effects.debrisEnabled) e.wake.clear();
+      else e.wake.update(e.root, dt, v.gen, v.boosting || v.overdrive || fwdSpeed > def.maxSpeed.fwd * .9);
 
       // Mule RCS puffs when strafing / translating sideways
       if (e.model.rcs.length) {
