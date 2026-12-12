@@ -31,6 +31,7 @@ export class Renderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
+  private renderPass: RenderPass;
   private composer: EffectComposer;
   private aoPass: N8AOPostPass;
   private bloomPass: EffectPass;
@@ -58,7 +59,8 @@ export class Renderer {
     pmrem.dispose();
 
     this.composer = new EffectComposer(this.renderer, { frameBufferType: THREE.HalfFloatType });
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.renderPass);
 
     // Ambient occlusion from the depth buffer (normals reconstructed, no second geometry pass). Corners,
     // floor contact under props and crevices in the rock darken, so props stop looking pasted on.
@@ -130,7 +132,10 @@ export class Renderer {
     }
   }
 
-  render(dt: number): void {
+  render(dt: number, view?: { scene: THREE.Scene; camera: THREE.PerspectiveCamera }): void {
+    this.renderPass.mainScene = view?.scene ?? this.scene;
+    this.renderPass.mainCamera = view?.camera ?? this.camera;
+    this.aoPass.enabled = !view && this.profile.ao;
     this.renderer.info.reset();
     this.composer.render(dt);
   }

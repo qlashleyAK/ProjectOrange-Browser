@@ -148,6 +148,10 @@ function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
       float hot = smoothstep(0.6, 0.85, pa_noise(vWPos * 0.08 + 5.0));
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.3, vein);
       totalEmissiveRadiance += pa_accent * vein * (0.15 + 1.6 * hot * hot);
+      // A broad cool mineral stain continues beyond each sharp fracture.
+      float spill = exp(-t1 * 10.) * smoothstep(.42,.61,pa_noise(vWPos*.035+17.));
+      totalEmissiveRadiance += pa_accent * spill * (.018 + .12*hot);
+      diffuseColor.rgb *= mix(vec3(.49,.63,.81), vec3(1.25,1.16,1.), smoothstep(.26,.71,n1));
       detail -= vein * 1.5;
       height -= vein * 0.05;` : ''}`;
     case 'dirt': return `
@@ -216,6 +220,8 @@ function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
       diffuseColor.rgb *= 0.88 + 0.18 * furrow2;
       diffuseColor.rgb *= 1.0 - knot * 0.45;
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.22, 0.17), moss * 0.7);
+      float spores = smoothstep(.64,.8,plate) * smoothstep(.54,.75,furrow2);
+      totalEmissiveRadiance += vec3(.025,.36,.29) * spores;
       detail = 0.45 + furrow * 0.4 - moss * 0.5;
       height = (furrow - 0.5) * 0.12 + (furrow2 - 0.5) * 0.04 - knot * 0.08 + moss * 0.03;`;
     case 'moss': return `
@@ -230,6 +236,9 @@ function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
       diffuseColor.rgb *= 0.88 + 0.16 * grit;
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.22, 0.30, 0.24), tuft * 0.45);
       diffuseColor.rgb *= 1.0 - wet * 0.4;
+      float glade = smoothstep(.26,.71,pa_fbm(vWPos*.018));
+      diffuseColor.rgb *= mix(vec3(.35,.52,.85),vec3(.64,1.04,.82),glade);
+      totalEmissiveRadiance += vec3(.008,.058,.06)*tuft*glade*glade;
       detail = mid - wet * 1.4 + tuft * 0.2;
       height = (mid - 0.5) * 0.45 + (big - 0.5) * 0.7 + grit * 0.04 + tuft * 0.08;`;
     case 'grate': return `
@@ -325,7 +334,15 @@ function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
       float grime = pa_fbm(vWPos * 0.08) * 0.6 + pa_noiseAA(vWPos * 1.7, pxw * 1.7) * 0.4;
       diffuseColor.rgb *= 1.0 - lines * 0.5;
       diffuseColor.rgb *= 0.75 + 0.35 * grime;
-      detail = grime;`;
+      vec2 panelUV = fract(puv / ${panel});
+      vec2 edge = min(panelUV, 1.-panelUV);
+      float nearDetail = 1.-smoothstep(.04,.2,pxw / ${panel});
+      float bolts = 1.-smoothstep(.008,.023,length(edge-.05));
+      float notch = (1.-smoothstep(.010,.024,abs(edge.x-.08))) * smoothstep(.27,.29,edge.y);
+      diffuseColor.rgb *= mix(vec3(.52,.65,.87), vec3(1.06,1.12,1.19), tint);
+      diffuseColor.rgb *= 1. - nearDetail*(bolts*.84 + notch*.6);
+      totalEmissiveRadiance += vec3(.02,.35,.57) * notch * nearDetail * step(.9,tint);
+      detail = grime + lines*.45;`;
   }
 }
 
@@ -376,64 +393,83 @@ export function arenaMaterial(o: ArenaMatOpts): THREE.MeshStandardMaterial {
   return mat;
 }
 
-/** The night sky painted on a room's real walls. The rooftop keeps a faint grid up close; the forest does not. */
-export function skyBoxMaterial(floorY: number, grid = true): THREE.ShaderMaterial {
+// Directional sky shared by window glass and the exterior. Intersect two
+// distant cylindrical skylines so adjacent panes have continuous parallax.
+function skyline(forest: boolean, boundary: boolean, clock: THREE.IUniform<number>): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    name: 'sky-box',
-    uniforms: { uFloorY: { value: floorY } },
+    name: forest ? 'polar-night' : 'meridian-dusk',
+    uniforms: { uSeconds: clock },
+    // Office glazing sits just inside the structural walls, often 300 m away.
+    polygonOffset: !boundary, polygonOffsetUnits: -2,
     vertexShader: /* glsl */ `
       varying vec3 vW; varying vec3 vN;
       void main() {
-        vec4 w = modelMatrix * vec4(position, 1.0);
-        vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * w;
+        vec4 w = modelMatrix * vec4(position, 1.);
+        vW = w.xyz; vN = normal;
+        gl_Position = projectionMatrix * (modelViewMatrix * vec4(position, 1.));
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uFloorY; varying vec3 vW; varying vec3 vN;
+      uniform float uSeconds;
+      varying vec3 vW; varying vec3 vN;
       ${NOISE}
       ${STARS}
-      void main() {
-        vec3 an = abs(vN);
-        vec2 uv = an.y > 0.5 ? vW.xz : (an.x > 0.5 ? vW.zy : vW.xy);
-        vec2 fw = fwidth(uv); float px = max(fw.x, fw.y);
-        float s = pa_stars(uv / 9.0, px / 9.0, 0.32, 0.035) + 0.5 * pa_stars(uv / 3.6 + 41.0, px / 3.6, 0.22, 0.03);
-        float h = clamp((vW.y - uFloorY) / 110.0, 0.0, 1.0);
-        vec3 col = vec3(0.004, 0.006, 0.016) * (1.0 - h) * (1.0 - an.y) + vec3(0.82, 0.88, 1.0) * s;
-        float near = 1.0 - smoothstep(18.0, 70.0, length(cameraPosition - vW));
-        col += vec3(0.18, 0.34, 0.75) * pa_grid(uv, 10.0, 0.15) * near * 0.4 * float(${grid ? 1 : 0});
-        gl_FragColor = vec4(col, 1.0);
-      }`,
-  });
-}
-
-/** Window glass onto the night sky: stars by view direction (infinitely far), black below the horizon. */
-export function skyWindowMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    name: 'sky-window',
-    vertexShader: /* glsl */ `
-      varying vec3 vW;
-      void main() {
-        vec4 w = modelMatrix * vec4(position, 1.0);
-        vW = w.xyz;
-        gl_Position = projectionMatrix * viewMatrix * w;
-      }`,
-    fragmentShader: /* glsl */ `
-      varying vec3 vW;
-      ${NOISE}
-      ${STARS}
+      vec3 district(vec3 bg, vec3 dir, float radius, float density, float seed) {
+        vec2 view = dir.xz / max(.0001, length(dir.xz));
+        float b = dot(cameraPosition.xz, view);
+        float t = sqrt(max(0., b*b + radius*radius-dot(cameraPosition.xz,cameraPosition.xz))) - b;
+        vec2 at = cameraPosition.xz + view*t;
+        vec2 uv = vec2((atan(at.y,at.x)/6.2831853+.5)*density, (cameraPosition.y + t*dir.y/max(.001,length(dir.xz)))/radius);
+        float col = floor(uv.x);
+        float id = pa_hash(vec3(col,seed,5.1));
+        float roof = .065 + id*id*.43 + .07*sin(col*1.7);
+        float dx = abs(fract(uv.x)-.5);
+        float top = roof - .055*step(.31,dx);
+        vec2 pane = uv*vec2(10.,96.);
+        vec2 fw = fwidth(pane);
+        float pixels = 1.-smoothstep(.42,1.,max(fw.x,fw.y));
+        vec2 margins = abs(fract(pane)-.5);
+        float light = step(.71,pa_hash(vec3(floor(pane),seed)));
+        float windowMask = (1.-smoothstep(.22,.39,max(margins.x,margins.y)));
+        vec3 lit = mix(vec3(.08,.57,.95),vec3(.85,.31,.65),id);
+        vec3 block = mix(vec3(.018,.033,.078),vec3(.004,.009,.028),seed) * (.7+.5*id);
+        block += lit * mix(.085,windowMask*light,pixels) * (.29+.28*seed);
+        block += lit * .7 * (1.-smoothstep(.001,.005,abs(uv.y-top+.012))) * step(.6,id);
+        float tower = (1.-smoothstep(.449,.459,dx))*(1.-smoothstep(top-.002,top+.002,uv.y));
+        return mix(bg,block,tower * (1.-smoothstep(.55,.77,abs(dir.y))));
+      }
       void main() {
         vec3 dir = normalize(vW - cameraPosition);
-        vec3 ad = abs(dir);
-        vec2 uv; float face;
-        if (ad.x >= ad.y && ad.x >= ad.z) { uv = dir.zy / ad.x; face = dir.x > 0.0 ? 0.0 : 1.0; }
-        else if (ad.y >= ad.z) { uv = dir.xz / ad.y; face = dir.y > 0.0 ? 2.0 : 3.0; }
-        else { uv = dir.xy / ad.z; face = dir.z > 0.0 ? 4.0 : 5.0; }
-        vec2 q = uv * 40.0 + face * 97.0;
-        vec2 fw = fwidth(q); float px = max(fw.x, fw.y);
-        float s = pa_stars(q, px, 0.3, 0.05) + 0.5 * pa_stars(q * 2.6 + 13.0, px * 2.6, 0.2, 0.05);
-        float sky = smoothstep(-0.03, 0.04, dir.y);
-        vec3 col = vec3(0.006, 0.009, 0.022) * (1.0 - smoothstep(0.0, 0.35, abs(dir.y))) + vec3(0.82, 0.88, 1.0) * s * sky;
-        gl_FragColor = vec4(col, 1.0);
+        vec2 q = vec2(atan(dir.x,dir.z), asin(clamp(dir.y,-1.,1.))) * 48.;
+        float px = max(fwidth(q.x), fwidth(q.y));
+        float stars = pa_stars(q,px,.41,.057) + .45*pa_stars(q*2.4+16.,px*2.4,.24,.053);
+        float cloud = pa_fbm(dir*vec3(5.,9.,5.)+uSeconds*.004);
+        float haze = exp(-abs(dir.y)*4.2);
+        vec3 col = vec3(.004,.009,.032) + vec3(.025,.058,.127)*cloud*cloud;
+        col += vec3(.79,.89,1.) * stars * smoothstep(-.08,.35,dir.y);
+        ${forest ? `
+        col += vec3(.016,.058,.071)*haze;
+        vec3 moon = normalize(vec3(-.45,.52,-.72));
+        float r = length(dir-moon);
+        float lunar = 1.-smoothstep(.109,.112,r);
+        col += vec3(.36,.57,1.)*(exp(-r*8.)+.24*exp(-r*2.1));
+        col = mix(col,vec3(.72,.88,1.)*(1.64-.71*pa_fbm(dir*54.)),lunar);
+        float wave = .38+.11*sin(dir.x*6.+dir.z*3.+uSeconds*.13)+.17*(cloud-.5);
+        float ribbon = dir.y-wave;
+        float rays = pa_noise(vec3(dir.xz*93.,uSeconds*.04));
+        col += mix(vec3(.027,.41,.27),vec3(.17,.055,.39),smoothstep(.0,.32,ribbon))
+             * exp(-abs(ribbon)*6.2)*smoothstep(-.07,.035,ribbon)*(.21+.79*rays);
+        ` : `
+        col += mix(vec3(.13,.06,.26), vec3(.39,.077,.178), cloud)*haze;
+        col += vec3(.27,.13,.47)*cloud*cloud*exp(-abs(dir.y-.23)*6.);
+        col = district(col,dir,920.,118.,.17);
+        col = district(col,dir,525.,71.,.93);
+        col = mix(col,vec3(.007,.012,.035),1.-smoothstep(-.59,-.15,dir.y));
+        `}
+        ${boundary ? `
+        vec2 uv = abs(vN.y) > .5 ? vW.xz : (abs(vN.x) > .5 ? vW.zy : vW.xy);
+        col += vec3(.09,.27,.52)*pa_grid(uv,10.,.14)*(1.-smoothstep(8.,48.,distance(cameraPosition,vW)));
+        ` : ''}
+        gl_FragColor = vec4(col,1.);
       }`,
   });
 }
@@ -443,22 +479,22 @@ export function glowMaterial(color: number, intensity: number, name = 'glow'): T
 }
 
 type SurfaceSpec = { color: number; surface: ArenaSurface; panel: number; metal: number; rough: number; stains?: boolean; veins?: number; bump?: number };
-const MINE_ROCK: SurfaceSpec = { color: 0x4d5056, surface: 'minerock', panel: 3, metal: 0.04, rough: 0.86, veins: 1, bump: 1 };
+const MINE_ROCK: SurfaceSpec = { color: 0x50586b, surface: 'minerock', panel: 3, metal: 0.04, rough: 0.86, veins: 1, bump: 1 };
 const DIRT: SurfaceSpec = { color: 0x3f4146, surface: 'dirt', panel: 3, metal: 0.02, rough: 0.95, bump: 1 };
 const THEME_COLORS: Record<Theme, SurfaceSpec> = {
   mine: MINE_ROCK,
-  works: { color: 0x575a5f, surface: 'shotcrete', panel: 3, metal: 0.02, rough: 0.9, bump: 1 },
+  works: { color: 0x545768, surface: 'shotcrete', panel: 3, metal: 0.02, rough: 0.9, bump: 1 },
   cave: { ...MINE_ROCK, color: 0x55575f, veins: 1.6 },
   drift: { ...MINE_ROCK, veins: 0.5 },
-  refinery: { color: 0x5c626a, surface: 'metal', panel: 4, metal: 0.6, rough: 0.55 },
-  industrial: { color: 0x4a4b50, surface: 'metal', panel: 3, metal: 0.65, rough: 0.6 },
+  refinery: { color: 0x495674, surface: 'metal', panel: 4, metal: 0.6, rough: 0.55 },
+  industrial: { color: 0x584057, surface: 'metal', panel: 3, metal: 0.65, rough: 0.6 },
   hangar: { color: 0x7e868f, surface: 'metal', panel: 5, metal: 0.5, rough: 0.45 },
-  reactor: { color: 0x4a5752, surface: 'metal', panel: 2.5, metal: 0.7, rough: 0.5 },
+  reactor: { color: 0x305653, surface: 'metal', panel: 2.5, metal: 0.7, rough: 0.5 },
   rock: { color: 0x494c52, surface: 'rock', panel: 3, metal: 0.05, rough: 0.92 },
   machinery: { color: 0x51565a, surface: 'metal', panel: 3.5, metal: 0.6, rough: 0.65 },
   tunnel: { color: 0x4c5158, surface: 'metal', panel: 2, metal: 0.55, rough: 0.6 },
   sewer: { color: 0x3d4440, surface: 'shotcrete', panel: 3, metal: 0.02, rough: 0.7, bump: 1 },
-  office: { color: 0x6c7075, surface: 'plaster', panel: 4, metal: 0, rough: 0.85 },
+  office: { color: 0x62667c, surface: 'plaster', panel: 4, metal: 0, rough: 0.85 },
   garage: { color: 0x66686b, surface: 'concrete', panel: 6, metal: 0.02, rough: 0.9 },
   roof: { color: 0x45474b, surface: 'membrane', panel: 4, metal: 0.02, rough: 0.9 },
   shaft: { color: 0x5c5f63, surface: 'concrete', panel: 4, metal: 0.02, rough: 0.88 },
@@ -470,7 +506,7 @@ export type WallPart = 'wall' | 'floor' | 'ceiling';
 const THEME_PARTS: Partial<Record<Theme, Partial<Record<WallPart, SurfaceSpec | 'sky'>>>> = {
   refinery: { floor: THEME_COLORS.rock, ceiling: THEME_COLORS.rock },
   office: {
-    floor: { color: 0x3a414d, surface: 'carpet', panel: 4, metal: 0, rough: 0.95 },
+    floor: { color: 0x27364c, surface: 'carpet', panel: 4, metal: 0, rough: 0.95 },
     ceiling: { color: 0x74777a, surface: 'tiles', panel: 6, metal: 0, rough: 0.9 },
   },
   garage: { floor: { color: 0x58595c, surface: 'concrete', panel: 6, metal: 0.02, rough: 0.85, stains: true } },
@@ -483,6 +519,7 @@ const THEME_PARTS: Partial<Record<Theme, Partial<Record<WallPart, SurfaceSpec | 
 };
 
 export class ArenaMaterials {
+  readonly clock = { value: 0 };
   private cache = new Map<string, THREE.Material>();
 
   private get<T extends THREE.Material>(key: string, make: () => T): T {
@@ -491,10 +528,10 @@ export class ArenaMaterials {
     return m;
   }
 
-  /** `floorY` sets where the sky box's horizon haze starts; `accent` colors ore veins. */
+  /** The landmark accent colors the ore veins in each room. */
   wall(theme: Theme, part: WallPart, floorY = 0, accent = 0xffffff): THREE.Material {
     const spec = THEME_PARTS[theme]?.[part] ?? THEME_COLORS[theme];
-    if (spec === 'sky') return this.get(`sky-box-${floorY}-${theme}`, () => skyBoxMaterial(floorY, theme !== 'forest'));
+    if (spec === 'sky') return this.get(`sky-box-${floorY}-${theme}`, () => skyline(theme === 'forest', true, this.clock));
     const key = `wall-${spec.surface}-${spec.color.toString(16)}-${spec.panel}${spec.stains ? '-s' : ''}${spec.veins ? `-v${spec.veins}-${accent.toString(16)}` : ''}`;
     return this.get(key, () => arenaMaterial({ name: key, ...spec, accent }));
   }
@@ -515,7 +552,7 @@ export class ArenaMaterials {
       }
       case 'metal': return this.get(`p-metal${sp}`, () => arenaMaterial({ name: 'p-metal', color: 0x6b7179, surface: 'metal', panel: 2, metal: 0.7, rough: 0.45, objectSpace: moving }));
       case 'darkMetal': return this.get(`p-dark${sp}`, () => arenaMaterial({ name: 'p-dark', color: 0x2e3238, surface: 'metal', panel: 1.5, metal: 0.75, rough: 0.5, objectSpace: moving }));
-      case 'rock': return this.get(`p-rock${sp}`, () => arenaMaterial({ name: 'p-rock', color: 0x4d5056, surface: 'rock', objectSpace: moving }));
+      case 'rock': return this.get(`p-rock${sp}`, () => arenaMaterial({ name: 'p-rock', color: 0x50586b, surface: 'rock', objectSpace: moving }));
       case 'hazard': return this.get(`p-hazard${sp}`, () => arenaMaterial({
         name: 'p-hazard', color: 0xc8ff3a, surface: 'hazard', metal: 0.2, rough: 0.6, emissive: 0xc8ff3a, emissiveIntensity: 0.25, objectSpace: moving,
       }));
@@ -537,7 +574,7 @@ export class ArenaMaterials {
           name: 'p-paint', color: c, metalness: 0.1, roughness: 0.6, emissive: c, emissiveIntensity: 0.06,
         }));
       }
-      case 'sky': return this.get('p-sky', () => skyWindowMaterial());
+      case 'sky': return this.get('p-sky', () => skyline(false, false, this.clock));
       case 'bark': return this.get(`p-bark-${grain}`, () => arenaMaterial({ name: 'p-bark', color: 0x5a6058, surface: 'bark', metal: 0, rough: 0.92, grain, bump: 1 }));
       case 'moss': return this.get(`p-moss${sp}`, () => arenaMaterial({ name: 'p-moss', color: 0x4a5848, surface: 'moss', metal: 0, rough: 0.96, bump: 1, objectSpace: moving }));
     }
@@ -554,5 +591,9 @@ export class ArenaMaterials {
     return this.get(`glow-${color}-${intensity}`, () => glowMaterial(color, intensity));
   }
 
-  dispose(): void { for (const m of this.cache.values()) m.dispose(); this.cache.clear(); }
+  dispose(materials = new Set<THREE.Material>()): void {
+    for (const m of this.cache.values()) materials.add(m);
+    for (const m of materials) m.dispose();
+    this.cache.clear();
+  }
 }

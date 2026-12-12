@@ -5,7 +5,7 @@ import type { Faction } from '@orange/shared';
 export const ACCENT_HUES = [55, 90, 125, 160, 192, 222, 255, 285, 318, 350];
 export function accentColor(i: number): THREE.Color {
   const h = ACCENT_HUES[((i % ACCENT_HUES.length) + ACCENT_HUES.length) % ACCENT_HUES.length]!;
-  return new THREE.Color().setHSL(h / 360, 0.85, 0.55);
+  return new THREE.Color().setHSL(h / 360, 0.91, 0.5, THREE.SRGBColorSpace);
 }
 export function accentCss(i: number): string { return `#${accentColor(i).getHexString()}`; }
 
@@ -30,11 +30,17 @@ vec2 po_panels(vec2 uv) {
   float col = floor(xs);
   vec2 f = vec2(fract(xs) * w, fract(uv.y / rowH) * rowH);
   vec2 d = min(f, vec2(w, rowH) - f);
-  float line = 1.0 - smoothstep(0.004, 0.015, min(d.x, d.y));
+  float aa = max(0.003, max(fwidth(uv.x), fwidth(uv.y)));
+  float edge = min(d.x, d.y);
+  float line = (1.0 - smoothstep(0.004, 0.014 + aa, edge)) * min(1.0, 0.018 / aa);
+  // A pair of recessed fasteners and the bright milled edge beside a panel seam.
+  float pin = 1.0 - smoothstep(0.008, 0.016 + aa, length(d - vec2(.052)));
+  float lip = 1.0 - smoothstep(.002, .008 + aa, abs(edge - .022));
+  line += (pin - .42 * lip) * (1.0 - smoothstep(.01,.039,aa));
   float h = po_hash12(vec2(col, row) + 11.0);
   vec2 c = abs(f - vec2(w, rowH) * 0.5);
   float hatch = h < 0.1 ? (1.0 - step(0.16, c.x)) * (1.0 - step(0.1, c.y)) : 0.0;
-  return vec2(line, hatch);
+  return vec2(line, hatch * (1.0 - smoothstep(.045, .16, aa)));
 }
 `;
 
@@ -62,16 +68,23 @@ export function hullMaterial(name: string, faction: Faction, color: number, meta
         vec3 tw = an / (an.x + an.y + an.z);
         float detailDark = 0.0;
         ${machine ? `
-        float ridge = sin(vObjPos.z * 4.0 + po_noise(vec3(vObjPos.xy * 1.3, 0.0)) * 2.0);
-        diffuseColor.rgb *= 0.9 + 0.12 * ridge;
+        vec3 shell = vec3(abs(vObjPos.x), vObjPos.yz);
+        float vein = shell.z * 1.3 - shell.x * .87 + shell.y * .42 + .33 * po_noise(shell * 2.0);
+        float fw = max(fwidth(vein), .001);
+        float groove = abs(fract(vein) - .5);
+        detailDark = (1.0 - smoothstep(.015, .03 + fw, groove)) * min(1.0,.04/fw);
+        float fleck = po_noise(shell * vec3(6.,7.,1.2));
+        diffuseColor.rgb *= mix(vec3(.51,.58,.83), vec3(1.24,1.35,1.48), fleck);
+        diffuseColor.rgb *= .84 + .32 * fract(vein);
         ` : `
         vec2 px = po_panels(vObjPos.zy); vec2 py = po_panels(vObjPos.xz); vec2 pz = po_panels(vObjPos.xy);
         vec2 pm = px * tw.x + py * tw.y + pz * tw.z;
-        detailDark = max(pm.x * 0.45, pm.y * 0.35);
+        detailDark = pm.x * 0.72 + pm.y * 0.38;
         float grime = smoothstep(1.0, 4.5, vObjPos.z) * (0.5 + 0.5 * po_noise(vObjPos * 3.0));
         diffuseColor.rgb *= 1.0 - grime * 0.25;
         `}
-        diffuseColor.rgb *= 1.0 - detailDark;
+        diffuseColor.rgb *= max(0.07, 1.0 - detailDark);
+        diffuseColor.rgb *= mix(vec3(.46,.57,.72), vec3(1.), smoothstep(-1.0, .65, vObjPos.y));
         float scorchN = po_fbm(vObjPos * 1.4 + 3.1);
         float scorch = uDamage > 0.0 ? smoothstep(0.75 - uDamage * 0.35, 0.8 - uDamage * 0.3, scorchN) : 0.0;
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.025, 0.02), scorch * 0.85);
@@ -82,11 +95,12 @@ export function hullMaterial(name: string, faction: Faction, color: number, meta
         roughnessFactor = mix(roughnessFactor, 0.95, scorch);
       `)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        ${machine ? `
         float fres = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 3.0);
+        ${machine ? `
         vec3 irid = mix(vec3(0.25, 0.35, 1.0), vec3(0.65, 0.3, 1.0), 0.5 + 0.5 * sin(uTime * 0.4 + vObjPos.z * 0.8));
-        totalEmissiveRadiance += irid * fres * 0.12;
-        ` : ''}
+        float flow = .5 + .5 * cos(2.4 * shell.z - uTime * 2.2 + shell.x);
+        totalEmissiveRadiance += irid * (.42 * fres + detailDark * (.085 + .42 * flow * flow)) * (1. - .8 * scorch);
+        ` : `totalEmissiveRadiance += vec3(.09,.17,.24) * fres;`}
       `);
   };
   mat.customProgramCacheKey = () => `hull-${faction}`;
@@ -106,12 +120,20 @@ export interface ShipMaterials {
 export function shipMaterials(faction: Faction, accentIndex: number): ShipMaterials {
   const machine = faction === 'machine';
   const acc = accentColor(accentIndex);
-  const hull = machine ? hullMaterial('machineHull', faction, 0x4a4f57, 0.95, 0.28) : hullMaterial('fleetHull', faction, 0xd9dce0, 0.3, 0.55);
-  const dark = machine ? hullMaterial('machineDark', faction, 0x1c1f24, 0.8, 0.5) : hullMaterial('fleetDark', faction, 0x3a3f46, 0.6, 0.45);
+  const hull = machine ? hullMaterial('machineHull', faction, 0x6387a4, 0.76, 0.24) : hullMaterial('fleetHull', faction, 0xe7e7df, 0.44, 0.34);
+  const dark = machine ? hullMaterial('machineDark', faction, 0x232137, 0.68, 0.34) : hullMaterial('fleetDark', faction, 0x2a3848, 0.64, 0.37);
   const canopy = new THREE.MeshStandardMaterial({
-    name: 'canopy', color: 0x0b1a24, metalness: 0.9, roughness: 0.08, emissive: new THREE.Color(0x0a2030), emissiveIntensity: 0.2,
+    name: 'canopy', color: 0x0b4760, metalness: 0.78, roughness: 0.12, emissive: new THREE.Color(0x0a2030), emissiveIntensity: 0.2,
   });
-  const accent = new THREE.MeshStandardMaterial({ name: 'accent', color: acc, metalness: 0.3, roughness: 0.4, emissive: acc, emissiveIntensity: 0.6 });
+  canopy.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      vec3 reflected = reflect(-normalize(vViewPosition), normal);
+      float glint = pow(max(0., 1. - abs(reflected.y - .5)), 18.);
+      float edge = pow(1. - max(0., dot(normalize(vViewPosition),normal)), 2.);
+      totalEmissiveRadiance += vec3(.07,.45,.67) * (edge + .62 * glint);
+    `);
+  };
+  const accent = new THREE.MeshStandardMaterial({ name: 'accent', color: acc, metalness: 0.28, roughness: 0.29, emissive: acc, emissiveIntensity: machine ? 0.95 : 0.39 });
   const glowC = new THREE.Color(machine ? 0xc04bff : 0x9fe8ff).multiplyScalar(6);
   const glow = new THREE.MeshBasicMaterial({ name: machine ? 'glowMachine' : 'glowFleet', color: glowC });
   const eye = new THREE.MeshBasicMaterial({ name: 'scannerRed', color: new THREE.Color(0xff2030).multiplyScalar(8) });

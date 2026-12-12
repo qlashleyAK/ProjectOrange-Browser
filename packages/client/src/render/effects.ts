@@ -100,13 +100,59 @@ function fireballMaterial(): THREE.ShaderMaterial {
       void main() {
         float facing = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
         float n = fx_fbm(vO * 2.6 + uSeed * 1.7 + vec3(0.0, -uLife * 3.0, 0.0));
-        float heat = facing * 0.75 + n * 0.55 - uLife * 1.05;
+        float wave = fx_noise(vO*8. + n*3. - uLife*2.);
+        float filaments = 1.-smoothstep(.015,.085,abs(wave-.5));
+        float heat = facing*.68 + n*.6 - uLife*1.05 + filaments*.16;
         // the cooling shell tears open where the noise is low
         float keep = smoothstep(uLife * 0.95 - 0.1, uLife * 0.95 + 0.12, n * 0.85 + facing * 0.3);
         vec3 col = mix(uEdge * 0.55, uCore, smoothstep(0.05, 0.65, heat));
         col = mix(col, vec3(1.0), smoothstep(0.7, 1.05, heat));
-        float a = keep * uAlpha * (0.25 + 0.75 * facing) * (1.0 - uLife * uLife);
-        gl_FragColor = vec4(col * a * 2.6, a);
+        // feather to zero at grazing angles so the displaced icosahedron never shows a polygonal rim
+        float edgeFade = smoothstep(0.03, 0.48, facing);
+        float a = keep * uAlpha * edgeFade * (0.35 + 0.65 * facing) * (1.0 - uLife * uLife);
+        gl_FragColor = vec4(col * (1.9 + .9*filaments), a);
+      }`,
+  });
+}
+
+function shockRingMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    uniforms: { uColor: { value: new THREE.Color(1, 1, 1) }, uAlpha: { value: 1 }, uBand: { value: 0.18 } },
+    vertexShader: /* glsl */ `
+      varying vec2 vP;
+      void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor; uniform float uAlpha; uniform float uBand; varying vec2 vP;
+      void main() {
+        float r = length(vP);
+        float fw = clamp(fwidth(r), .003, .12);
+        float width = max(fw, uBand);
+        float d = 1. - r;
+        float crest = 1.-smoothstep(.0, .33*width+fw, abs(d-.13*width));
+        float echo = 1.-smoothstep(.0, .16*width+fw, abs(d-width*.91));
+        float glow = exp(-abs(d)*2.3/width);
+        float a = (crest*.76 + echo*.28 + glow*.32) * uAlpha;
+        if (a < .004) discard;
+        gl_FragColor = vec4(uColor + vec3(crest*.26), a);
+      }`,
+  });
+}
+
+function shellSphereMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.FrontSide,
+    uniforms: { uColor: { value: new THREE.Color(1, 1, 1) }, uAlpha: { value: 1 } },
+    vertexShader: /* glsl */ `
+      varying vec3 vN; varying vec3 vV;
+      void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor; uniform float uAlpha; varying vec3 vN; varying vec3 vV;
+      void main() {
+        float facing = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+        float rim = pow(1.0 - facing, 2.0) * smoothstep(0.0, 0.14, facing);
+        float a = (0.12 + 0.88 * rim) * uAlpha;
+        gl_FragColor = vec4(uColor * a, a);
       }`,
   });
 }
@@ -146,12 +192,12 @@ export class Effects {
   private shields: ShieldFx[] = [];
   private shieldPool: THREE.Mesh[] = [];
   private flashTex = radialTexture();
-  private sphereGeo = new THREE.SphereGeometry(1, 24, 16);
-  private ringGeo = new THREE.RingGeometry(0.86, 1, 64);
+  private sphereGeo = new THREE.SphereGeometry(1, 28, 18);
+  private ringGeo = new THREE.PlaneGeometry(2, 2);
   private shieldMat: THREE.ShaderMaterial;
   private fireballs: FireballFx[] = [];
   private fireballPool: THREE.Mesh[] = [];
-  private fireballGeo = new THREE.IcosahedronGeometry(1, 4);
+  private fireballGeo = new THREE.IcosahedronGeometry(1, 5);
   private debrisHeat: THREE.InstancedBufferAttribute;
   private smokeHeat: THREE.InstancedBufferAttribute;
   private dust: THREE.Points;
@@ -269,26 +315,31 @@ export class Effects {
 
     this.shieldMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uImpact: { value: new THREE.Vector3(0, 0, 1) }, uAmount: { value: 1 }, uColor: { value: new THREE.Color(0.45, 0.8, 1.0) } },
+      uniforms: { uImpact: { value: new THREE.Vector3(0, 0, 1) }, uPhase: { value: 0 }, uAmount: { value: 1 }, uColor: { value: new THREE.Color(0.45, 0.8, 1.0) } },
       vertexShader: /* glsl */ `
         varying vec3 vP; varying vec3 vN; varying vec3 vV;
         void main() { vP = normalize(position); vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }`,
       fragmentShader: /* glsl */ `
-        uniform vec3 uImpact; uniform float uAmount; uniform vec3 uColor;
+        uniform vec3 uImpact; uniform float uPhase; uniform float uAmount; uniform vec3 uColor;
         varying vec3 vP; varying vec3 vN; varying vec3 vV;
-        float hex(vec2 p) {
-          p *= vec2(1.0, 1.1547); p.x += mod(floor(p.y), 2.0) * 0.5;
-          vec2 f = abs(fract(p) - 0.5);
-          return smoothstep(0.38, 0.48, max(f.x * 1.5 + f.y, f.y * 2.0) * 0.5 + 0.25);
+        float hexEdge(vec2 p) {
+          const vec2 s = vec2(1.0, 1.7320508);
+          vec4 hC = floor(vec4(p, p - vec2(0.5, 1.0)) / s.xyxy) + 0.5;
+          vec4 h = vec4(p - hC.xy * s, p - (hC.zw + 0.5) * s);
+          vec2 q = abs(dot(h.xy, h.xy) < dot(h.zw, h.zw) ? h.xy : h.zw);
+          float d = 0.5 - max(dot(q, s * 0.5), q.x);
+          return 1.0 - smoothstep(0.0, max(0.05, fwidth(d) * 1.4), d);
         }
         void main() {
-          float d = dot(vP, normalize(uImpact));
-          float spot = smoothstep(0.2, 1.0, d);
-          float rim = pow(clamp(1.0 - abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0), 2.0);
-          vec2 uv = vec2(atan(vP.z, vP.x) * 4.0, vP.y * 6.0);
-          float h = hex(uv);
-          float a = (spot * (0.6 + h * 0.8) + rim * 0.25) * uAmount;
-          gl_FragColor = vec4(uColor * a * 2.0, a);
+          float d = dot(normalize(vP), uImpact);
+          float travel = sqrt(max(0., 2.-2.*d)) - uPhase*1.54;
+          float crest = exp(-abs(travel)*18.);
+          float spot = smoothstep(0.15, 0.95, d);
+          float rim = pow(clamp(1.0 - abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0), 2.2);
+          vec2 uv = vec2(atan(vP.z, vP.x) * 3.8, vP.y * 6.0);
+          float h = hexEdge(uv);
+          float a = (spot*(.091+h*.48) + crest*(.76+h*.34) + rim*.17)*uAmount;
+          gl_FragColor = vec4(uColor*1.5 + vec3(crest*.6), a);
         }`,
     });
 
@@ -316,7 +367,7 @@ export class Effects {
           vec3 w = uCam + mod(p - uCam, B) - B * 0.5;
           vec4 mv = viewMatrix * vec4(w, 1.0);
           float d = -mv.z;
-          vA = smoothstep(B * 0.5, B * 0.3, length(w - uCam)) * smoothstep(0.8, 3.0, d) * (0.35 + 0.65 * aSeed);
+          vA = (1.0 - smoothstep(B * 0.3, B * 0.5, length(w - uCam))) * smoothstep(0.8, 3.0, d) * (0.35 + 0.65 * aSeed);
           gl_PointSize = uScale * (0.025 + 0.03 * aSeed) / max(d, 0.1);
           gl_Position = projectionMatrix * mv;
         }`,
@@ -372,7 +423,7 @@ export class Effects {
 
   /** Expanding additive sphere (fireball, splash, sweep front). */
   sphere(pos: THREE.Vector3, color: THREE.ColorRepresentation, r0: number, r1: number, dur: number, opacity = 0.8, o?: EffectOpts): void {
-    const m = this.spherePool.pop() ?? new THREE.Mesh(this.sphereGeo, new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    const m = this.spherePool.pop() ?? new THREE.Mesh(this.sphereGeo, shellSphereMaterial());
     m.position.copy(pos);
     m.visible = true;
     this.group.add(m);
@@ -401,7 +452,7 @@ export class Effects {
 
   /** Expanding ring; faces the camera when `normal` is null. */
   ring(pos: THREE.Vector3, normal: THREE.Vector3 | null, color: THREE.ColorRepresentation, r0: number, r1: number, dur: number, opacity = 1, o?: EffectOpts): void {
-    const m = this.ringPool.pop() ?? new THREE.Mesh(this.ringGeo, new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    const m = this.ringPool.pop() ?? new THREE.Mesh(this.ringGeo, shockRingMaterial());
     m.userData.ring = true;
     m.position.copy(pos);
     if (normal) m.quaternion.setFromUnitVectors(this.zAxis, this.tmp.copy(normal).normalize());
@@ -413,7 +464,7 @@ export class Effects {
   shieldHit(follow: () => THREE.Vector3 | null, radius: number, impactDir: THREE.Vector3, intensity: number): void {
     const m = this.shieldPool.pop() ?? new THREE.Mesh(this.sphereGeo, this.shieldMat.clone());
     m.scale.setScalar(radius);
-    (m.material as THREE.ShaderMaterial).uniforms.uImpact!.value.copy(impactDir);
+    (m.material as THREE.ShaderMaterial).uniforms.uImpact!.value.copy(impactDir).normalize();
     m.visible = true;
     this.group.add(m);
     const p = follow();
@@ -492,11 +543,13 @@ export class Effects {
         continue;
       }
       const e = 1 - Math.pow(1 - k, 2.2);
-      f.obj.scale.setScalar(f.r0 + (f.r1 - f.r0) * e);
+      const rad = f.r0 + (f.r1 - f.r0) * e;
+      f.obj.scale.setScalar(rad);
       if (f.faceCamera) f.obj.quaternion.copy(camera.quaternion);
-      const mat = f.obj.material as THREE.MeshBasicMaterial;
-      mat.color.copy(f.color).multiplyScalar(2);
-      mat.opacity = f.opacity * (1 - k);
+      const u = (f.obj.material as THREE.ShaderMaterial).uniforms;
+      (u.uColor!.value as THREE.Color).copy(f.color).multiplyScalar(1.9);
+      u.uAlpha!.value = f.opacity * (1 - k);
+      if (f.obj.userData.ring) u.uBand!.value = Math.min(0.24, Math.max(0.012, 2.4 / Math.max(1, rad)));
     }
     // fireballs
     for (let i = this.fireballs.length - 1; i >= 0; i--) {
@@ -531,7 +584,9 @@ export class Effects {
       const p = f.follow();
       if (k >= 1 || !p) { f.obj.visible = false; this.group.remove(f.obj); this.shieldPool.push(f.obj); this.shields.splice(i, 1); continue; }
       f.obj.position.copy(p);
-      (f.obj.material as THREE.ShaderMaterial).uniforms.uAmount!.value = f.intensity * (1 - k);
+      const shield = (f.obj.material as THREE.ShaderMaterial).uniforms;
+      shield.uPhase!.value = k;
+      shield.uAmount!.value = f.intensity * (1 - k);
     }
     // lights
     for (let i = this.lightRequests.length - 1; i >= 0; i--) {

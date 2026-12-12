@@ -6,6 +6,7 @@ import {
   crystalPoints, DT, getA, logFrame, moverPose, pillarPoints, placeAt, q4, rockPoints, spikePoints, v3,
   type ArenaData, type Axis, type Mover, type Prop, type Slab, type Theme, type V3,
 } from '@orange/shared';
+import { dressArena, rotorTrim } from './scenery';
 import { ArenaMaterials } from './materials';
 
 export interface RoomLightSpec { room: string; pos: THREE.Vector3; color: THREE.Color; intensity: number; distance: number; decay: number }
@@ -65,8 +66,10 @@ function faceGeometry(s: Slab, depth: number): THREE.BufferGeometry {
   const ua = ((f.axis + 1) % 3) as Axis, va = ((f.axis + 2) % 3) as Axis;
   const du = f.uMax - f.uMin, dv = f.vMax - f.vMin;
   const displace = depth > 0;
-  const nu = displace ? Math.max(1, Math.round(du / 3)) : 1;
-  const nv = displace ? Math.max(1, Math.round(dv / 3)) : 1;
+  // Bound the span of individual triangles on long, flat skylines and window
+  // walls. A single 720 m face can straddle both the camera and the far side of the map.
+  const nu = displace ? Math.max(1, Math.round(du / 3)) : Math.max(1, Math.ceil(du / 60));
+  const nv = displace ? Math.max(1, Math.round(dv / 3)) : Math.max(1, Math.ceil(dv / 60));
   const pos: number[] = [];
   const grid: THREE.Vector3[][] = [];
   for (let i = 0; i <= nu; i++) {
@@ -267,9 +270,13 @@ function signTexture(text: string, color: THREE.Color, arrow: 'none' | 'right'):
   ctx.fillStyle = 'rgba(6,8,12,0.88)';
   ctx.fillRect(0, 0, c.width, c.height);
   const css = `#${color.getHexString()}`;
-  ctx.strokeStyle = css; ctx.lineWidth = 6; ctx.strokeRect(4, 4, c.width - 8, c.height - 8);
+  ctx.strokeStyle = css;
   ctx.fillStyle = css;
-  ctx.font = 'bold 52px system-ui, sans-serif';
+  ctx.fillRect(0,0,10,96);
+  ctx.fillRect(0,91,512,5);
+  for (let i = 0; i < 5; i++) ctx.fillRect(421+i*19,0,14,6);
+  ctx.fillStyle = css;
+  ctx.font = 'italic 800 50px system-ui, sans-serif';
   ctx.textBaseline = 'middle';
   ctx.textAlign = arrow === 'right' ? 'left' : 'center';
   const label = text.toUpperCase();
@@ -369,6 +376,8 @@ export function buildArena(arena: ArenaData): ArenaView {
     addGeom(p.room, m, g);
   }
 
+  dressArena(arena, mats, addGeom, addObj);
+
   // moving fixtures: one group per mover in body space, posed every frame
   const movers: { def: Mover; group: THREE.Group }[] = [];
   for (const m of arena.movers) {
@@ -382,6 +391,10 @@ export function buildArena(arena: ArenaData): ArenaView {
       if (!arr) { arr = []; byMat.set(mat, arr); }
       arr.push(g);
     }
+    if (m.id === 'gyre-rotor') rotorTrim((mat, geom) => {
+      if (!byMat.has(mat)) byMat.set(mat, []);
+      byMat.get(mat)!.push(clean(geom));
+    }, mats);
     const mg = new THREE.Group();
     mg.name = `mover:${m.id}`;
     for (const [mat, geoms] of byMat) {
@@ -726,7 +739,7 @@ export function buildArena(arena: ArenaData): ArenaView {
     zg.name = zone;
     for (const [mat, geoms] of byMat) {
       const buckets = new Map<string, THREE.BufferGeometry[]>();
-      const chunk = geoms.length >= 20;
+      const chunk = arena.blueprint.id === 'forest' && geoms.length >= 20;
       for (const g of geoms) {
         const k = chunk ? chunkOf(g) : '_';
         let arr = buckets.get(k);
@@ -822,6 +835,7 @@ export function buildArena(arena: ArenaData): ArenaView {
       return id;
     },
     animate(t: number, tick = t / DT) {
+      mats.clock.value = t;
       for (const a of animated) {
         const k = 0.75 + 0.25 * Math.sin(t * a.speed * Math.PI * 2);
         (a.mesh.material as THREE.MeshBasicMaterial).color.copy(a.base).multiplyScalar(k);
@@ -836,16 +850,18 @@ export function buildArena(arena: ArenaData): ArenaView {
       for (const s of spinners) s.mesh.rotation.y = t * s.rate;
     },
     dispose() {
+      const materials = new Set<THREE.Material>();
       group.traverse((o) => {
         const m = o as THREE.Mesh;
         if (m.isMesh) {
+          if (m instanceof THREE.InstancedMesh) m.dispose();
           m.geometry.dispose();
           const mm = m.material as THREE.MeshBasicMaterial;
+          materials.add(mm);
           if (mm.map) mm.map.dispose();
         }
       });
-      for (const s of shellMats) s.dispose();
-      mats.dispose();
+      mats.dispose(materials);
     },
   };
 }
