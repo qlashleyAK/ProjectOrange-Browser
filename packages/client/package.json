@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:standalone": "node repro/standalone.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json && tsc -p repro/tsconfig.json",
     "repro": "tsx repro/repro.ts",
