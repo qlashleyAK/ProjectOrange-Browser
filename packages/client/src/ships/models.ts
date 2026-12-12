@@ -4,6 +4,7 @@ import {
   anchor, arch, bellNozzle, box, chamferBox, coneNegZ, cylZ, discZ, extrudeOutline, grille, hemisphere, lathe, loft, mergeByMaterial,
   mirrorX, place, roundedBox, sphere, taperAndDroop, torusZ, type Part,
 } from './builders';
+import { fitArmor } from './armor';
 import { shipMaterials, type ShipMaterials } from './materials';
 
 export interface ShipModel {
@@ -27,6 +28,7 @@ const both = (x: number, f: (sx: number) => void) => { f(x); f(-x); };
 function finish(classId: ClassId, parts: Part[], mats: ShipMaterials, extra: (g: THREE.Group) => { eye: THREE.Mesh | null; animate: (t: number) => void }): ShipModel {
   const group = new THREE.Group();
   group.name = classId;
+  fitArmor(classId, parts, mats);
   const meshes = mergeByMaterial(parts);
   for (const m of meshes) group.add(m);
   const def = CLASSES[classId];
@@ -41,7 +43,11 @@ function finish(classId: ClassId, parts: Part[], mats: ShipMaterials, extra: (g:
   });
   for (const p of parts) p.geom.dispose();
   return {
-    classId, group, meshes, mats, muzzles, engines, rcs, cockpit, eye, animate,
+    classId, group, meshes, mats, muzzles, engines, rcs, cockpit, eye,
+    animate(t) {
+      animate(t);
+      mats.hull.userData.uniforms.uTime.value = mats.dark.userData.uniforms.uTime.value = t;
+    },
     dispose() {
       for (const m of meshes) m.geometry.dispose();
       eye?.geometry.dispose();
@@ -119,7 +125,7 @@ function buildDart(mats: ShipMaterials): ShipModel {
     add(place(chamferBox(0.18, 0.16, 0.8, 0.04), [x, -0.2, -2.3]), dark);
     add(place(cylZ(0.085, 0.16, 8), [x, -0.2, -3.7]), dark);
   });
-  both(0.82, (x) => add(place(box(0.02, 0.18, 4.0), [x, 0.1, 0.8]), accent));
+
 
   return finish('dart', parts, mats, (g) => {
     engines.forEach(([x, y], i) => anchor(g, `engine_${i}`, [x, y, 4.55]));
@@ -378,6 +384,8 @@ function buildBrute(mats: ShipMaterials): ShipModel {
 
 export function buildShip(classId: ClassId, accentIndex: number): ShipModel {
   const mats = shipMaterials(CLASSES[classId].faction, accentIndex);
+  if (classId === 'mule') mats.hull.color.setHex(0x9fb5bc);
+  if (classId === 'brute') mats.hull.color.setHex(0x88647e);
   switch (classId) {
     case 'dart': return buildDart(mats);
     case 'mule': return buildMule(mats);
