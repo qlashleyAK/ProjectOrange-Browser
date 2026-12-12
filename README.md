@@ -5,9 +5,11 @@ four ships through an abandoned asteroid mine, shoot your friends, collect the
 oranges they drop, get terrifying, get hunted. Matches fill with bots so
 there's always someone to shoot.
 
-> 🚧 **Pre-release** — public play at [projectorange.nexus](https://projectorange.nexus)
-> is coming. Until then, the game runs from this repo in two commands (below).
-> Watch releases for the launch.
+**PLAY NOW — free, no account, no install:** **[projectorange.nexus](https://projectorange.nexus)**
+
+Four ships, four maps, matches fill with bots so there's always someone to
+shoot. Runs best in a desktop browser. The repo also builds and runs locally
+in two commands (below).
 
 ![Project Orange gameplay: Dart, Mule, Scythe, and Brute in four arenas](assets/launch/gameplay.gif)
 
