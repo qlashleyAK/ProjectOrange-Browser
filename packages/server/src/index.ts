@@ -118,7 +118,7 @@ function sanitizeCode(code: string): string { return code.toUpperCase().replace(
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.ico': 'image/x-icon',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
 };
 
 function serveStatic(req: IncomingMessage, res: ServerResponse, path: string): void {

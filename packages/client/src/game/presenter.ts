@@ -65,6 +65,7 @@ export class Presenter {
         const big = e.reason === 'torpedo';
         fx.flash(p, big ? VIOLET : WHITE, 1, big ? 22 : 9, big ? 0.5 : 0.3, { tell: true, intensity: flashScale, light: big ? 4 : 2 });
         fx.fireball(p, big ? VIOLET : CYAN, big ? DEEP_VIOLET : VIOLET, 1, big ? 17 : 6.5, big ? 0.75 : 0.45, { tell: true, intensity: flashScale });
+        fx.glare(p, big ? VIOLET : CYAN, big ? 30 : 12, big ? 0.28 : 0.16, 0.8 * flashScale);
         if (big) this.burstRing(p, 3, 7, VIOLET, DEEP_VIOLET, 5, flashScale);
         fx.sparksAt(p, null, WHITE, big ? 40 : 18, big ? 40 : 25, 0.5);
         this.smokeCloud(p, new THREE.Vector3(), big ? 6 : 3, big ? 4 : 2, 1.6);
@@ -119,6 +120,7 @@ export class Presenter {
         fx.flash(p, WHITE, 2, big ? 30 : 20, 0.55, { tell: true, intensity: flashScale, light: 5 });
         // the hull goes up as a main fireball, then secondary bursts as the reactor and tanks follow it
         fx.fireball(p, CYAN, VIOLET, 1.5, big ? 21 : 14, 0.8, { tell: true, intensity: flashScale });
+        fx.glare(p, CYAN, big ? 46 : 32, 0.3, flashScale);
         this.burstRing(p, big ? 4 : 3, big ? 9 : 6, WHITE, CYAN, big ? 8 : 5.5, flashScale);
         fx.ring(p, null, VIOLET, 2, big ? 40 : 28, 0.6, 0.8, { tell: true });
         fx.sparksAt(p, null, WHITE, 50, 45, 0.7);
@@ -133,7 +135,12 @@ export class Presenter {
       }
       case 'pickupTake': {
         if (e.shipId === localId) audio.play('pickup', { bus: 'ui', rate: 1 + Math.min(0.3, e.units * 0.05) });
-        fx.flash(v(e.pos), ORANGE_HEX, 0.6, 3, 0.18, { tell: true, intensity: flashScale });
+        const p = v(e.pos);
+        fx.flash(p, ORANGE_HEX, 0.6, 3, 0.18, { tell: true, intensity: flashScale });
+        // the pilot who took it is sitting on top of it: keep their own slice small and out of the reticle's way
+        const mine = e.shipId === localId;
+        fx.slice(p, 0.5, (mine ? 2.2 : 3.2) + Math.min(6, e.units) * 0.25, 0.32, mine ? 0.5 : 0.85);
+        for (let i = 0; i < 6; i++) fx.moteAt(p, new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(9), ORANGE_HEX, 0.45, 0.35, 3);
         break;
       }
       case 'powerupSpawn': {
@@ -156,6 +163,11 @@ export class Presenter {
         break;
       case 'tier':
         if (e.shipId === localId) audio.play(e.gained ? 'tierUp' : 'tierDown', { bus: 'ui' });
+        if (e.gained) {
+          // everyone nearby sees who just got stronger
+          const root = this.ships.rootOf(e.shipId);
+          if (root?.visible && !views.get(e.shipId)?.shimmer) fx.slice(root.position, 3, 10, 0.55, e.shipId === localId ? 0.45 : 0.8, { follow: root });
+        }
         break;
       case 'ability': {
         const mine = e.shipId === localId;

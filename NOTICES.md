@@ -23,6 +23,17 @@ Added since: `n8ao` (ISC, 2026-11-08).
 | [tween.js](https://github.com/tweenjs/tween.js) | MIT | animation |
 | [tsx](https://github.com/privatenumber/tsx) | MIT | dev runner |
 
+## Fonts
+
+Latin subsets of two typefaces ship with the client (`packages/client/src/fonts/`)
+under the SIL Open Font License 1.1; the license text is next to the files in
+`OFL.txt`.
+
+| Typeface | Copyright | Use |
+|---|---|---|
+| [Shrikhand](https://github.com/jonpinhorn/shrikhand) | Copyright (c) 2015 Jonny Pinhorn (jonpinhorn.typedesign@gmail.com) | wordmark, ship and map names, banners |
+| [Barlow Condensed](https://github.com/jpt/barlow) (500, 600, 700) | Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow) | HUD, menus, in-world signs |
+
 All other dependencies and transitive packages are MIT-licensed; the full
 list is reproducible from `pnpm-lock.yaml` and each package's `LICENSE` file
 inside `node_modules`.

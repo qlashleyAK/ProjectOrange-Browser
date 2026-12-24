@@ -44,9 +44,11 @@ function plumeMaterial(color: THREE.Color, seed: number): PlumeMaterial {
         float diamonds = .76 + .49*knot;
         float jet = exp(-along*4.8);
         float flicker = 0.9 + 0.1 * sin(uTime * 53.0 + uSeed * 3.1);
-        vec3 col = mix(uColor, vec3(max(uColor.r, max(uColor.g, uColor.b))), core * (1.0 - along) * 0.85);
+        float peak = max(uColor.r, max(uColor.g, uColor.b));
+        // white only right at the nozzle; everything downstream is the engine's own color
+        vec3 col = mix(uColor, vec3(peak), core * jet * .8);
         float a = fade * (0.18 + 0.82 * core) * diamonds * flicker * uOpacity;
-        col += vec3(.55,.76,1.) * (jet + .48*knot);
+        col += mix(uColor, vec3(peak), .25) * (.45*jet + .4*knot);
         gl_FragColor = vec4(col, a);
       }`,
   }) as PlumeMaterial;
@@ -172,8 +174,8 @@ export class ShipRenderer {
     root.add(model.group);
     const accent = accentColor(v.accent);
     const faction = CLASSES[v.classId].faction;
-    const base = new THREE.Color(faction === 'machine' ? 0xc04bff : 0x9fe8ff).lerp(accent, 0.25);
-    const plumeMat = plumeMaterial(base.multiplyScalar(2.5), v.id * 1.7);
+    const base = new THREE.Color(faction === 'machine' ? 0xb43dff : 0x3fb4ff).lerp(accent, 0.35);
+    const plumeMat = plumeMaterial(base.multiplyScalar(2.1), v.id * 1.7);
     const wake = new EngineWake(model.engines, plumeMat.uniforms.uColor.value);
     this.group.add(wake.mesh);
     const plumes = model.engines.map((a) => {
@@ -188,7 +190,7 @@ export class ShipRenderer {
     root.add(bulwark);
     const def = CLASSES[v.classId];
     const bubble = new THREE.Mesh(new THREE.SphereGeometry(def.boundingRadius * 0.9, 24, 16),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 0.8, 1.0), transparent: true, opacity: 0.08, blending: THREE.AdditiveBlending, depthWrite: false }));
+      new THREE.MeshBasicMaterial({ fog: false, color: new THREE.Color(0.5, 0.8, 1.0), transparent: true, opacity: 0.08, blending: THREE.AdditiveBlending, depthWrite: false }));
     bubble.visible = false;
     root.add(bubble);
     const aura = new THREE.Mesh(auraGeo, auraMaterial());
@@ -221,7 +223,7 @@ export class ShipRenderer {
     if (k !== e.auraKind) {
       e.auraKind = k;
       e.auraT = 0;
-      if (k) e.plumeMat.uniforms.uColor.value.copy(e.plumeBase).lerp(new THREE.Color(POWERUPS[k].color).multiplyScalar(2.5), 0.75);
+      if (k) e.plumeMat.uniforms.uColor.value.copy(e.plumeBase).lerp(new THREE.Color(POWERUPS[k].color).multiplyScalar(1.7), 0.75);
       else e.plumeMat.uniforms.uColor.value.copy(e.plumeBase);
     }
     e.aura.visible = !!k;

@@ -132,12 +132,47 @@ function shockRingMaterial(): THREE.ShaderMaterial {
         float crest = 1.-smoothstep(.0, .33*width+fw, abs(d-.13*width));
         float echo = 1.-smoothstep(.0, .16*width+fw, abs(d-width*.91));
         float glow = exp(-abs(d)*2.3/width);
-        float a = (crest*.76 + echo*.28 + glow*.32) * uAlpha;
+        // everything ends at the rim, or the quad's corners show
+        float a = (crest*.76 + echo*.28 + glow*.32) * uAlpha * (1. - smoothstep(1. - .1*width - fw, 1., r));
         if (a < .004) discard;
         gl_FragColor = vec4(uColor + vec3(crest*.26), a);
       }`,
   });
 }
+
+/** Camera-facing plane shaders share this: a unit quad, colored by `uColor`, faded by `uAlpha`, seeded per use. */
+function cardMaterial(body: string): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    uniforms: { uColor: { value: new THREE.Color(1, 1, 1) }, uAlpha: { value: 1 }, uSeed: { value: 0 }, uLife: { value: 0 } },
+    vertexShader: 'varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform vec3 uColor; uniform float uAlpha; uniform float uSeed; uniform float uLife; varying vec2 vP;
+      void main() { float r = length(vP); if (r >= 1.) discard; float th = atan(vP.y, vP.x); ${body} }`,
+  });
+}
+
+/** Blast glare: uneven needles of light out of a hot point. */
+const glareMaterial = () => cardMaterial(`
+  float needles = pow(.5 + .5 * sin(th * 5. + uSeed), 10.) + .7 * pow(.5 + .5 * sin(th * 8. - uSeed * 2.3), 16.) + .4 * pow(.5 + .5 * sin(th * 13. + uSeed * 4.1), 22.);
+  float reach = 1. - r;
+  float a = (needles * reach * reach * .9 + pow(reach, 5.) * 1.6) * uAlpha;
+  gl_FragColor = vec4(uColor + vec3(pow(reach, 6.)), a);`);
+
+/** A cut orange, face on: rind, pith and ten segments that spread apart and thin out as it opens. */
+const sliceMaterial = () => cardMaterial(`
+  float seg = th * 1.5915494 + uSeed;
+  float across = abs(fract(seg) - .5);
+  float fw = fwidth(r) + .004;
+  float hole = mix(.1, .56, uLife);
+  float gap = mix(.04, .16, uLife) * .5 / max(r, .12);
+  float flesh = smoothstep(.5 - gap, .5 - gap - .05 - fw, across) * smoothstep(hole, hole + .05 + fw, r) * (1. - smoothstep(.8 - fw, .82, r));
+  // juice sacs: soft streaks pointing at the core, fuller toward the rind
+  float sacs = .5 + .5 * sin(seg * 44. + 1.7 * sin(r * 17. + floor(seg) * 2.));
+  float juice = mix(.55, 1., smoothstep(hole, .8, r)) * (.78 + .22 * sacs);
+  float rind = smoothstep(.89 - fw, .9, r) * (1. - smoothstep(.97 - fw, .985, r));
+  float a = (flesh * juice * .75 + rind) * uAlpha;
+  float pith = smoothstep(.83 - fw, .84, r) * (1. - smoothstep(.88, .89 + fw, r));
+  gl_FragColor = vec4(uColor + vec3(.9, .55, .25) * pith, a + pith * .3 * uAlpha);`);
 
 function shellSphereMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -161,7 +196,7 @@ export interface EffectOpts { tell?: boolean; intensity?: number }
 
 interface Timed { t: number; dur: number }
 interface SpriteFx extends Timed { obj: THREE.Sprite; r0: number; r1: number; color: THREE.Color; intensity: number; follow?: THREE.Object3D }
-interface MeshFx extends Timed { obj: THREE.Mesh; r0: number; r1: number; color: THREE.Color; opacity: number; faceCamera: boolean }
+interface MeshFx extends Timed { obj: THREE.Mesh; r0: number; r1: number; color: THREE.Color; opacity: number; faceCamera: boolean; follow?: THREE.Object3D }
 interface ShieldFx extends Timed { obj: THREE.Mesh; follow: () => THREE.Vector3 | null; intensity: number }
 interface FireballFx extends Timed { obj: THREE.Mesh; r0: number; r1: number; intensity: number; delay: number }
 interface Particle {
@@ -189,6 +224,8 @@ export class Effects {
   private meshes: MeshFx[] = [];
   private spherePool: THREE.Mesh[] = [];
   private ringPool: THREE.Mesh[] = [];
+  private glarePool: THREE.Mesh[] = [];
+  private slicePool: THREE.Mesh[] = [];
   private shields: ShieldFx[] = [];
   private shieldPool: THREE.Mesh[] = [];
   private flashTex = radialTexture();
@@ -232,7 +269,7 @@ export class Effects {
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
     const sparkGeo = new THREE.BoxGeometry(0.07, 0.07, 1);
-    this.sparkMesh = new THREE.InstancedMesh(sparkGeo, new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }), 600);
+    this.sparkMesh = new THREE.InstancedMesh(sparkGeo, new THREE.MeshBasicMaterial({ fog: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }), 600);
     this.sparkMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(600 * 3), 3);
     this.sparkMesh.frustumCulled = false;
     this.sparkMesh.count = 0;
@@ -241,7 +278,7 @@ export class Effects {
     const debGeo = new THREE.DodecahedronGeometry(0.5, 0);
     this.debrisHeat = new THREE.InstancedBufferAttribute(new Float32Array(240), 1);
     debGeo.setAttribute('aHeat', this.debrisHeat);
-    const debMat = new THREE.MeshStandardMaterial({ metalness: 0.7, roughness: 0.5, flatShading: true });
+    const debMat = new THREE.MeshStandardMaterial({ fog: false, metalness: 0.7, roughness: 0.5, flatShading: true });
     // freshly torn plating glows white-blue and cools to bare metal
     debMat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
@@ -405,7 +442,7 @@ export class Effects {
 
   /** Additive billboard flash; optionally requests a pooled dynamic light. */
   flash(pos: THREE.Vector3, color: THREE.ColorRepresentation, r0: number, r1: number, dur: number, o?: EffectOpts & { light?: number; follow?: THREE.Object3D }): void {
-    const sp = this.spritePool.pop() ?? new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+    const sp = this.spritePool.pop() ?? new THREE.Sprite(new THREE.SpriteMaterial({ fog: false, map: this.flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
     sp.position.copy(pos);
     sp.visible = true;
     this.group.add(sp);
@@ -424,6 +461,7 @@ export class Effects {
   /** Expanding additive sphere (fireball, splash, sweep front). */
   sphere(pos: THREE.Vector3, color: THREE.ColorRepresentation, r0: number, r1: number, dur: number, opacity = 0.8, o?: EffectOpts): void {
     const m = this.spherePool.pop() ?? new THREE.Mesh(this.sphereGeo, shellSphereMaterial());
+    m.userData.pool = this.spherePool;
     m.position.copy(pos);
     m.visible = true;
     this.group.add(m);
@@ -453,12 +491,33 @@ export class Effects {
   /** Expanding ring; faces the camera when `normal` is null. */
   ring(pos: THREE.Vector3, normal: THREE.Vector3 | null, color: THREE.ColorRepresentation, r0: number, r1: number, dur: number, opacity = 1, o?: EffectOpts): void {
     const m = this.ringPool.pop() ?? new THREE.Mesh(this.ringGeo, shockRingMaterial());
-    m.userData.ring = true;
+    m.userData.pool = this.ringPool;
     m.position.copy(pos);
     if (normal) m.quaternion.setFromUnitVectors(this.zAxis, this.tmp.copy(normal).normalize());
     m.visible = true;
     this.group.add(m);
     this.meshes.push({ obj: m, r0, r1, color: new THREE.Color(color), opacity: this.scaleIntensity(opacity, o), t: 0, dur: this.scaleDur(dur, o), faceCamera: !normal });
+  }
+
+  /** One pooled camera-facing card (glare or slice). */
+  private card(pool: THREE.Mesh[], make: () => THREE.ShaderMaterial, pos: THREE.Vector3, color: THREE.ColorRepresentation, r0: number, r1: number, dur: number, opacity: number, o?: EffectOpts & { follow?: THREE.Object3D }): void {
+    const m = pool.pop() ?? new THREE.Mesh(this.ringGeo, make());
+    m.userData.pool = pool;
+    m.position.copy(pos);
+    (m.material as THREE.ShaderMaterial).uniforms.uSeed!.value = Math.random() * 6.28;
+    m.visible = true;
+    this.group.add(m);
+    this.meshes.push({ obj: m, r0, r1, color: new THREE.Color(color), opacity: this.scaleIntensity(opacity, o), t: 0, dur: this.scaleDur(dur, o), faceCamera: true, follow: o?.follow });
+  }
+
+  /** Needles of light around a blast. */
+  glare(pos: THREE.Vector3, color: THREE.ColorRepresentation, radius: number, dur: number, opacity = 1, o?: EffectOpts): void {
+    this.card(this.glarePool, glareMaterial, pos, color, radius * 0.45, radius, dur, opacity, o);
+  }
+
+  /** A slice of orange opening up: power gained. Orange means power, so nothing else gets to use it. */
+  slice(pos: THREE.Vector3, r0: number, r1: number, dur: number, opacity = 1, o?: EffectOpts & { follow?: THREE.Object3D }): void {
+    this.card(this.slicePool, sliceMaterial, pos, 0xff7c12, r0, r1, dur, opacity, o);
   }
 
   shieldHit(follow: () => THREE.Vector3 | null, radius: number, impactDir: THREE.Vector3, intensity: number): void {
@@ -538,18 +597,20 @@ export class Effects {
       const k = f.t / f.dur;
       if (k >= 1) {
         f.obj.visible = false; this.group.remove(f.obj);
-        (f.obj.userData.ring ? this.ringPool : this.spherePool).push(f.obj);
+        (f.obj.userData.pool as THREE.Mesh[]).push(f.obj);
         this.meshes.splice(i, 1);
         continue;
       }
       const e = 1 - Math.pow(1 - k, 2.2);
       const rad = f.r0 + (f.r1 - f.r0) * e;
       f.obj.scale.setScalar(rad);
+      if (f.follow) { f.obj.position.copy(f.follow.position); f.obj.visible = f.follow.visible; }
       if (f.faceCamera) f.obj.quaternion.copy(camera.quaternion);
       const u = (f.obj.material as THREE.ShaderMaterial).uniforms;
       (u.uColor!.value as THREE.Color).copy(f.color).multiplyScalar(1.9);
       u.uAlpha!.value = f.opacity * (1 - k);
-      if (f.obj.userData.ring) u.uBand!.value = Math.min(0.24, Math.max(0.012, 2.4 / Math.max(1, rad)));
+      if (u.uLife) u.uLife.value = e;
+      if (u.uBand) u.uBand.value = Math.min(0.24, Math.max(0.012, 2.4 / Math.max(1, rad)));
     }
     // fireballs
     for (let i = this.fireballs.length - 1; i >= 0; i--) {
@@ -703,7 +764,7 @@ export class Effects {
 
   clear(): void {
     for (const f of this.sprites) { f.obj.visible = false; this.group.remove(f.obj); this.spritePool.push(f.obj); }
-    for (const f of this.meshes) { f.obj.visible = false; this.group.remove(f.obj); (f.obj.userData.ring ? this.ringPool : this.spherePool).push(f.obj); }
+    for (const f of this.meshes) { f.obj.visible = false; this.group.remove(f.obj); (f.obj.userData.pool as THREE.Mesh[]).push(f.obj); }
     for (const f of this.shields) { f.obj.visible = false; this.group.remove(f.obj); this.shieldPool.push(f.obj); }
     for (const f of this.fireballs) { f.obj.visible = false; this.group.remove(f.obj); this.fireballPool.push(f.obj); }
     this.sprites = []; this.meshes = []; this.shields = []; this.fireballs = [];

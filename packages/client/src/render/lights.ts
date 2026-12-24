@@ -111,8 +111,8 @@ export class LightRig {
     });
   }
 
-  /** Moon and hemisphere from the blueprint, or the indoor defaults. */
-  setAtmosphere(at: Blueprint['atmosphere'] | undefined): void {
+  /** Moon and hemisphere from the blueprint; indoors the hemisphere comes from the map's look. */
+  setAtmosphere(at: Blueprint['atmosphere'] | undefined, indoor: { sky: number; ground: number; intensity: number }): void {
     if (at?.moon) {
       const d = at.moon.dir, l = Math.hypot(d.x, d.y, d.z) || 1;
       this.moonDir.set(d.x / l, d.y / l, d.z / l);
@@ -125,15 +125,10 @@ export class LightRig {
       this.hasMoon = !!at?.moon;
       this.applyShadows();
     }
-    if (at?.hemi) {
-      this.hemi.color.setHex(at.hemi.sky);
-      this.hemi.groundColor.setHex(at.hemi.ground);
-      this.hemi.intensity = at.hemi.intensity;
-    } else {
-      this.hemi.color.setHex(0x9fb4d0);
-      this.hemi.groundColor.setHex(0x15171c);
-      this.hemi.intensity = 0.55;
-    }
+    const hemi = at?.hemi ?? indoor;
+    this.hemi.color.setHex(hemi.sky);
+    this.hemi.groundColor.setHex(hemi.ground);
+    this.hemi.intensity = hemi.intensity;
   }
 
   updateStatic(place: string | null, camPos: THREE.Vector3): void {

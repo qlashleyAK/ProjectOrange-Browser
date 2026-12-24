@@ -67,6 +67,8 @@ async function benchMap(browser: Browser, origin: string, map: string, a: Args):
   await page.keyboard.press('Escape');
   await page.waitForFunction('window.orange.probe().paused === true');
   await page.addStyleTag({ content: '#hud, [class*=menu], [class*=hud] { display: none !important; }' });
+  // the pause menu's orange is drawn on the canvas; a frame in flight doesn't have it
+  await page.evaluate('window.orange.renderer.overlay = null');
   const out: Record<string, Sample> = {};
   for (const tier of TIERS) {
     await page.evaluate(`window.orange.renderer.setQuality(${JSON.stringify(tier)})`);

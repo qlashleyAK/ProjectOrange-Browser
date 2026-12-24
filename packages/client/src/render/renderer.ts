@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import {
-  BloomEffect, BrightnessContrastEffect, EffectComposer, EffectPass, HueSaturationEffect, RenderPass, SMAAEffect, SMAAPreset,
-  ToneMappingEffect, ToneMappingMode, VignetteEffect,
-} from 'postprocessing';
+import { BloomEffect, EffectComposer, EffectPass, RenderPass, SMAAEffect, SMAAPreset } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
 import { settings, type Quality } from '../settings';
+import { GradeEffect } from './grade';
+import { environmentTexture, HANGAR_LOOK, lookFor, type Look } from './looks';
+
+/** Something painted straight onto the finished frame (the menu's orange). */
+export interface Overlay { render(renderer: THREE.WebGLRenderer): void }
 
 export interface QualityProfile {
   bloom: boolean; scale: number; dynamicLights: number; debris: boolean; particles: number; maxDpr: number;
@@ -37,6 +38,11 @@ export class Renderer {
   private bloomPass: EffectPass;
   private plainPass: EffectPass;
   private bloom: BloomEffect;
+  private grades = [new GradeEffect(), new GradeEffect()];
+  private environments = new Map<Look, THREE.Texture>();
+  private look: Look = HANGAR_LOOK;
+  /** drawn over everything, after grading; null = nothing */
+  overlay: Overlay | null = null;
   quality: Quality = 'default';
   profile: QualityProfile = QUALITY.default;
   private qualityListeners = new Set<(p: QualityProfile) => void>();
@@ -52,11 +58,6 @@ export class Renderer {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.camera = new THREE.PerspectiveCamera(70, 1, 0.1, 2500);
     this.scene.background = new THREE.Color(0x020306);
-
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.32;
-    pmrem.dispose();
 
     this.composer = new EffectComposer(this.renderer, { frameBufferType: THREE.HalfFloatType });
     this.renderPass = new RenderPass(this.scene, this.camera);
@@ -80,21 +81,17 @@ export class Renderer {
     this.aoPass.configuration.halfRes = true;
     this.composer.addPass(this.aoPass);
 
-    this.bloom = new BloomEffect({ intensity: 1.15, luminanceThreshold: 0.85, luminanceSmoothing: 0.2, mipmapBlur: true, radius: 0.7 });
-    // grading after tone mapping: a touch more contrast and saturation lifts the flat grey look; the vignette
-    // pulls the eye toward the reticle. Hue is left alone so the reserved orange band stays reserved.
-    const grade = () => [
-      new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }),
-      new HueSaturationEffect({ saturation: 0.12 }),
-      // most of the frame sits below mid-grey, where contrast darkens; the brightness lift keeps ships readable
-      new BrightnessContrastEffect({ brightness: 0.02, contrast: 0.06 }),
-      new VignetteEffect({ offset: 0.35, darkness: 0.4 }),
-    ];
-    this.bloomPass = new EffectPass(this.camera, this.bloom, ...grade());
-    this.plainPass = new EffectPass(this.camera, ...grade());
+    // Only real light sources pass the threshold, and the halo stays tight: glow should sit on a lamp or an
+    // engine, not wash the wall behind it.
+    this.bloom = new BloomEffect({ intensity: 0.82, luminanceThreshold: 1.0, luminanceSmoothing: 0.35, mipmapBlur: true, radius: 0.62 });
+    this.bloomPass = new EffectPass(this.camera, this.bloom, this.grades[0]!);
+    this.plainPass = new EffectPass(this.camera, this.grades[1]!);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.plainPass);
-    this.composer.addPass(new EffectPass(this.camera, new SMAAEffect({ preset: SMAAPreset.MEDIUM })));
+    const finish = new EffectPass(this.camera, new SMAAEffect({ preset: SMAAPreset.MEDIUM }));
+    // the darks are long, smooth gradients; without dithering 8 bits show them as rings
+    (finish.fullscreenMaterial as THREE.Material).dithering = true;
+    this.composer.addPass(finish);
     this.setQuality(settings.quality === 'auto' ? 'default' : settings.quality);
     window.addEventListener('resize', () => this.resize());
     this.resize();
@@ -111,6 +108,22 @@ export class Renderer {
     this.aoPass.enabled = this.profile.ao;
     this.resize();
     for (const l of this.qualityListeners) l(this.profile);
+  }
+
+  /** Reflections for a look, built the first time it is asked for. */
+  environment(look: Look): THREE.Texture {
+    let t = this.environments.get(look);
+    if (!t) { t = environmentTexture(this.renderer, look); this.environments.set(look, t); }
+    return t;
+  }
+
+  /** Light and grade the main scene for a map. */
+  setArenaLook(arenaId: string): Look {
+    const look = lookFor(arenaId);
+    this.look = look;
+    this.scene.environment = this.environment(look);
+    this.scene.environmentIntensity = look.env.intensity;
+    return look;
   }
 
   resize(): void {
@@ -136,8 +149,10 @@ export class Renderer {
     this.renderPass.mainScene = view?.scene ?? this.scene;
     this.renderPass.mainCamera = view?.camera ?? this.camera;
     this.aoPass.enabled = !view && this.profile.ao;
+    for (const g of this.grades) g.setLook(view ? HANGAR_LOOK : this.look);
     this.renderer.info.reset();
     this.composer.render(dt);
+    this.overlay?.render(this.renderer);
   }
 
   get drawCalls(): number { return this.renderer.info.render.calls; }
