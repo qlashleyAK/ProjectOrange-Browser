@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { POWERUP_KINDS, POWERUPS, type PowerupKind } from '@orange/shared';
 import type { PowerupView } from '../view';
 import type { Effects } from './effects';
+import { GLOW_OUT } from './output';
 
 const BEAM_H = 90;
 
@@ -39,6 +40,7 @@ function beamMaterial(): THREE.ShaderMaterial {
         float flow = 0.75 + 0.25 * sin(vUv.y * 90.0 - uTime * 6.0);
         float a = fall * core * flow * 0.32 * uAlpha;
         gl_FragColor = vec4(uColor * a * 2.0, a);
+        ${GLOW_OUT}
       }`,
   });
 }

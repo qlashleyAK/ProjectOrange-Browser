@@ -8,8 +8,8 @@ import { accentText } from '../ships/materials';
 import { Citrus } from './citrus';
 import type { LocalState, MatchView, MissileView, NetStats, PowerupView, ShipView } from '../view';
 
-const SHAPES: Record<ClassId, string> = { dart: 'tri', mule: 'square', scythe: 'diamond', brute: 'circle' };
-const WEAPON_NAMES: Record<string, string> = {
+export const SHAPES: Record<ClassId, 'tri' | 'square' | 'diamond' | 'circle'> = { dart: 'tri', mule: 'square', scythe: 'diamond', brute: 'circle' };
+export const WEAPON_NAMES: Record<string, string> = {
   ...Object.fromEntries(PRIMARY_TABLE.map((w) => [w.id, w.name])),
   ...Object.fromEntries(CLASS_LIST.map((c) => [c.secondary.id, c.secondary.name])),
   collision: 'Collision', world: 'Collision', reflect: 'Reflected',
@@ -57,7 +57,7 @@ export async function copyText(text: string): Promise<void> {
 }
 
 function esc(s: string): string { return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`); }
-const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+export const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 interface Floater { el: HTMLElement; pos: THREE.Vector3; t: number; dur: number; rise: number }
 
@@ -826,7 +826,7 @@ export class Hud {
 }
 
 /** How each mode introduces itself and what the HUD calls it. */
-const MODE_INFO: Record<GameMode, { name: string; start: string; rule: string }> = {
+export const MODE_INFO: Record<GameMode, { name: string; start: string; rule: string }> = {
   ffa: { name: 'FFA', start: 'Fight!', rule: `First to ${KILLS_TO_WIN} kills` },
   'score-attack': { name: 'Score Attack', start: 'Score Attack', rule: 'Kills 100, assists 25, oranges 10. Highest score in 5 minutes' },
   survival: { name: 'Survival', start: 'Survival', rule: 'Outlast the waves, no respawns' },
@@ -835,14 +835,14 @@ const MODE_INFO: Record<GameMode, { name: string; start: string; rule: string }>
 };
 
 /** Daily challenge modes rank on mode score; FFA and ranked duels rank on kills. */
-const isDaily = (mode: GameMode) => mode !== 'ffa' && mode !== 'ranked-duel';
+export const isDaily = (mode: GameMode) => mode !== 'ffa' && mode !== 'ranked-duel';
 
 /** Daily modes rank on score; FFA on kills, then fewest deaths, then damage. */
-function sortRows(roster: RosterEntry[], mode: GameMode): RosterEntry[] {
+export function sortRows(roster: RosterEntry[], mode: GameMode): RosterEntry[] {
   return roster.slice().sort((a, b) => (isDaily(mode) ? b.score - a.score : 0) || b.kills - a.kills || a.deaths - b.deaths || b.damage - a.damage);
 }
 
-function modeScoreLine(m: MatchView, me: RosterEntry, roster: RosterEntry[], leader: RosterEntry | undefined): string {
+export function modeScoreLine(m: MatchView, me: RosterEntry, roster: RosterEntry[], leader: RosterEntry | undefined): string {
   const best = Math.max(0, ...roster.map((r) => r.score));
   switch (m.mode) {
     case 'score-attack': return `Score ${me.score}  ·  Best ${best}`;

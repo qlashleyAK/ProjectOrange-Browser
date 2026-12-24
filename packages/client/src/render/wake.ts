@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLOW_OUT } from './output';
 
 const COUNT = 24;
 const PERIOD = 1 / 60;
@@ -60,6 +61,7 @@ export class EngineWake {
         void main() {
           float edge = 1.-smoothstep(.04,1.,abs(vFade.x));
           gl_FragColor = vec4(uColor,edge*vFade.y*vFade.y*.53);
+          ${GLOW_OUT}
         }`,
     }));
     this.mesh.name = 'boost-wake';

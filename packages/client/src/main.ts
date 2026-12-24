@@ -7,7 +7,7 @@ import './style.css';
 import { buildArena, type ArenaView } from './arena/arenaMesh';
 import { audio } from './audio/audio';
 import { Presenter } from './game/presenter';
-import { Hud } from './hud/hud';
+import { Hud, type HudFrame } from './hud/hud';
 import { InputManager } from './input/input';
 import { TouchControls } from './input/touch';
 import { OfflineSource } from './modes/offline';
@@ -24,11 +24,12 @@ import { Orb } from './render/orb';
 import { CheckpointRenderer } from './render/checkpoints';
 import { PowerupRenderer } from './render/powerups';
 import { MissileRenderer, PickupRenderer, ProjectileRenderer } from './render/projectiles';
-import { Renderer, type QualityProfile } from './render/renderer';
+import { HEADSET, Renderer, type QualityProfile } from './render/renderer';
 import { ShipRenderer } from './render/ships';
 import { onSettings, saveSettings, settings, touchMode, type Quality } from './settings';
 import { Menu } from './ui/menu';
 import type { ShipView, ViewSource } from './view';
+import { VrEntry } from './vr/entry';
 
 type SessionKind = 'quick' | 'private' | 'practice' | 'daily';
 interface Session { source: ViewSource; kind: SessionKind; room: string | null; origin: string }
@@ -115,7 +116,7 @@ async function boot(): Promise<void> {
   onSettings(applyControlScheme);
   /** phones: a match runs fullscreen and landscape where the browser allows it (needs the tap that started it) */
   const mobileFullscreen = () => {
-    if (!touchMode() || document.fullscreenElement) return;
+    if (!touchMode() || document.fullscreenElement || renderer.presenting) return;
     const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
     const p = el.requestFullscreen?.({ navigationUI: 'hide' }) ?? (el.webkitRequestFullscreen?.(), undefined);
     void Promise.resolve(p)
@@ -140,7 +141,8 @@ async function boot(): Promise<void> {
   };
   applyAtmosphere(arena);
   // every zone's shaders at once, in parallel, instead of a stall the first time each floor comes into view
-  const precompileArena = () => { void renderer.renderer.compileAsync(arenaView.group, renderer.camera, renderer.scene); };
+  // (a headset has shaders of its own, and gets them ready itself)
+  const precompileArena = () => { if (!renderer.presenting) void renderer.renderer.compileAsync(arenaView.group, renderer.camera, renderer.scene); };
   precompileArena();
   const effects = new Effects(renderer.scene);
   const shipR = new ShipRenderer(renderer.scene, effects);
@@ -185,6 +187,8 @@ async function boot(): Promise<void> {
 
   // every tier change (settings, the auto probe, or `orange.renderer.setQuality` from a benchmark) applies the whole profile
   const applyProfile = (p: QualityProfile) => {
+    // a headset flies with its own, whatever the page settles on meanwhile
+    if (renderer.presenting) p = HEADSET;
     effects.debrisEnabled = p.debris;
     effects.setDust(p.dust);
     effects.setBudget(p.particles);
@@ -418,7 +422,7 @@ async function boot(): Promise<void> {
     if (session && !menu.isOpen) { input.enabled = true; input.requestLock(); }
   });
   document.addEventListener('pointerlockchange', () => {
-    if (!input.pointerLocked && session && !menu.isOpen && settings.mouseMode === 'direct') {
+    if (!input.pointerLocked && session && !menu.isOpen && settings.mouseMode === 'direct' && !vr.active) {
       const L = session.source.local();
       if (L?.alive !== false) openPause();
     }
@@ -429,9 +433,22 @@ async function boot(): Promise<void> {
   window.addEventListener('pointerdown', () => audio.unlock(), { once: true });
 
   document.addEventListener('visibilitychange', () => {
-    if (!session) return;
+    if (!session || vr.active) return; // the headset says itself when it comes off
     if (document.hidden && !session.source.online && !paused) openPause();
   });
+
+  // ---------------------------------------------------------------- VR
+  const vr = new VrEntry(
+    () => ({
+      renderer, effects, lights, ships: shipR, haze, prize: powerupR.light, input, hud, menu, arenaView: () => arenaView, source: () => session?.source ?? null, openPause,
+      displayChanged: () => { applyProfile(renderer.profile); precompileArena(); },
+    }),
+    () => {
+      menu.enterVr = vr.ready ? () => { audio.unlock(); void vr.enter(); } : null;
+      menu.vrError = vr.error;
+      menu.refresh();
+    },
+  );
 
   // ---------------------------------------------------------------- frame loop
   const vA = new THREE.Vector3(), qA = new THREE.Quaternion(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
@@ -443,17 +460,20 @@ async function boot(): Promise<void> {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
   const frame = (nowMs: number) => {
-    requestAnimationFrame(frame);
     const dt = Math.min(0.1, Math.max(0, (nowMs - last) / 1000));
     last = nowMs;
     fpsAvg += (1 / Math.max(dt, 1e-3) - fpsAvg) * 0.05;
+    vr.active?.begin(dt);
+    /** set while the pilot is in a headset: it takes over the camera, the HUD and the final draw */
+    const cockpit = vr.active;
     const s = session;
 
-    touch.setVisible(!!s && !menu.isOpen && touchMode());
-    orb.visible = menu.isOpen;
+    touch.setVisible(!!s && !menu.isOpen && touchMode() && !cockpit);
+    orb.visible = menu.isOpen && !cockpit;
     orb.place(menu.orb);
     orb.update(dt);
     if (!s) {
+      if (cockpit) { cockpit.lobby(); audio.update(dt); return; }
       if (!menu.previewMap) {
         previewArena = null;
         hangar.update(settings.lastClass, menu.yaw, menu.pitch, nowMs / 1000, Math.min(0.7, orb.edge / innerWidth));
@@ -504,6 +524,11 @@ async function boot(): Promise<void> {
     viewMap.clear();
     for (const v of ships) viewMap.set(v.id, v);
     const L = src.local();
+    // still connecting, or the headset can't draw this map yet: nowhere to put the seat
+    const waiting = !!cockpit && (!L || cockpit.loading);
+    // a match against bots waits too, so that the pilot doesn't arrive halfway through it
+    if (cockpit && L) src.setPaused(paused || waiting);
+    if (cockpit && waiting) { src.drainEvents(); cockpit.lobby(); audio.update(dt); return; }
     const localView = ships.find((v) => v.isLocal) ?? null;
     const localId = L?.shipId ?? -1;
     const time = src.time();
@@ -515,17 +540,19 @@ async function boot(): Promise<void> {
       vA.set(localView.pos.x, localView.pos.y, localView.pos.z);
       qA.set(localView.rot.x, localView.rot.y, localView.rot.z, localView.rot.w);
       vB.set(localView.vel.x, localView.vel.y, localView.vel.z);
-      fov = camRig.follow(dt, vA, qA, vB, L.def, localView.boosting, src.world);
+      if (cockpit) cockpit.fly(vA, qA, L.def, localView.accent);
+      else fov = camRig.follow(dt, vA, qA, vB, L.def, localView.boosting, src.world);
       deathPos.copy(vA);
       deathAt = time;
     } else if (L && !L.alive) {
       const killer = L.killerId >= 0 ? viewMap.get(L.killerId) : undefined;
-      fov = camRig.deathCam(dt, deathPos, killer ? vC.set(killer.pos.x, killer.pos.y, killer.pos.z) : null, time - deathAt);
+      if (!cockpit) fov = camRig.deathCam(dt, deathPos, killer ? vC.set(killer.pos.x, killer.pos.y, killer.pos.z) : null, time - deathAt);
     }
     wasAlive = !!L?.alive;
     touch.setFlying(!!L?.alive && src.match().phase !== 'postMatch');
     if (touch.visible && L) touch.setReady(L.abilityCooldown <= 0 && L.abilityActive <= 0, L.tier.repel && L.repelCooldown <= 0);
-    renderer.setHorizontalFov(fov);
+    if (cockpit) cockpit.look();
+    else renderer.setHorizontalFov(fov);
     const camPos = renderer.camera.position;
 
     // events → effects / audio / HUD
@@ -539,11 +566,12 @@ async function boot(): Promise<void> {
         if (a) attackerPos = new THREE.Vector3(a.pos.x, a.pos.y, a.pos.z);
       }
       if (e.t === 'death' && e.victimId === localId) { deathPos.set(e.pos.x, e.pos.y, e.pos.z); deathAt = time; }
-      hud.handleEvent(e, { localId, roster, camera: renderer.camera, attackerPos });
+      if (cockpit) cockpit.event(e, localId, roster, attackerPos);
+      else hud.handleEvent(e, { localId, roster, camera: renderer.camera, attackerPos });
     }
 
     // world
-    shipR.hideLocal = camRig.firstPerson && !!L?.alive;
+    shipR.hideLocal = (!!cockpit || camRig.firstPerson) && !!L?.alive;
     shipR.update(ships, dt, time);
     if (L?.alive && L.bulwarkHp > 0) shipR.setBulwarkHealth(localId, L.bulwarkHp / BULWARK_ABSORB);
     projR.update(src.projectiles());
@@ -583,7 +611,7 @@ async function boot(): Promise<void> {
 
     // HUD
     const net = src.netStats();
-    hud.update({
+    const view: HudFrame = {
       dt, time, camera: renderer.camera, local: L, localView, ships, missiles, powerup: src.powerup(), roster, match: src.match(),
       place: place?.name ?? null, placeSub: place?.kind === 'tunnel' ? 'Tunnel' : null,
       placeColor: placeColorOf(place?.id ?? null),
@@ -605,7 +633,9 @@ async function boot(): Promise<void> {
         } : { mode: 'offline (main thread)' }),
       },
       online: src.online,
-    });
+    };
+    if (cockpit) { cockpit.hud(view); cockpit.render(); return; }
+    hud.update(view);
 
     stepProbe(dt);
     renderer.render(dt);
@@ -656,16 +686,18 @@ async function boot(): Promise<void> {
       kills: me?.kills ?? null, deaths: me?.deaths ?? null,
       gameMode: m?.mode ?? null, wave: m?.wave ?? null, score: me?.score ?? null, checkpoint: me?.checkpoint ?? null,
       courseLength: m?.course.length ?? null,
+      vr: { ready: vr.ready, presenting: !!vr.active, screen: vr.active?.screen ?? null },
       ships: roster.length, bots: roster.filter((r) => r.isBot).length, humans: roster.filter((r) => !r.isBot).length,
     };
   };
   // effects and lights are here for poking at visuals from the console (e.g. orange.effects.fireball(...))
-  (window as unknown as { orange: unknown }).orange = { get session() { return session; }, renderer, settings, effects, lights, probe: stateProbe };
+  (window as unknown as { orange: unknown }).orange = { get session() { return session; }, renderer, settings, effects, lights, vr, probe: stateProbe };
 
   bootEl.classList.add('gone');
   setTimeout(() => bootEl.remove(), 600);
   showMain();
-  requestAnimationFrame(frame);
+  // three's loop rather than requestAnimationFrame: a headset runs its own, at its own rate
+  renderer.renderer.setAnimationLoop(frame);
 }
 
 boot().catch((e) => {

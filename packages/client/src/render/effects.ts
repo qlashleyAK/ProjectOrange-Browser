@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { settings } from '../settings';
+import { GLOW_OUT, SOLID_OUT } from './output';
 
 const TELL_MIN_DURATION = 0.12;
 const WHITE = new THREE.Color(1, 1, 1);
@@ -111,6 +112,7 @@ function fireballMaterial(): THREE.ShaderMaterial {
         float edgeFade = smoothstep(0.03, 0.48, facing);
         float a = keep * uAlpha * edgeFade * (0.35 + 0.65 * facing) * (1.0 - uLife * uLife);
         gl_FragColor = vec4(col * (1.9 + .9*filaments), a);
+        ${GLOW_OUT}
       }`,
   });
 }
@@ -136,6 +138,7 @@ function shockRingMaterial(): THREE.ShaderMaterial {
         float a = (crest*.76 + echo*.28 + glow*.32) * uAlpha * (1. - smoothstep(1. - .1*width - fw, 1., r));
         if (a < .004) discard;
         gl_FragColor = vec4(uColor + vec3(crest*.26), a);
+        ${GLOW_OUT}
       }`,
   });
 }
@@ -147,7 +150,9 @@ function cardMaterial(body: string): THREE.ShaderMaterial {
     uniforms: { uColor: { value: new THREE.Color(1, 1, 1) }, uAlpha: { value: 1 }, uSeed: { value: 0 }, uLife: { value: 0 } },
     vertexShader: 'varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `uniform vec3 uColor; uniform float uAlpha; uniform float uSeed; uniform float uLife; varying vec2 vP;
-      void main() { float r = length(vP); if (r >= 1.) discard; float th = atan(vP.y, vP.x); ${body} }`,
+      void main() { float r = length(vP); if (r >= 1.) discard; float th = atan(vP.y, vP.x); ${body}
+      ${GLOW_OUT}
+      }`,
   });
 }
 
@@ -188,6 +193,7 @@ function shellSphereMaterial(): THREE.ShaderMaterial {
         float rim = pow(1.0 - facing, 2.0) * smoothstep(0.0, 0.14, facing);
         float a = (0.12 + 0.88 * rim) * uAlpha;
         gl_FragColor = vec4(uColor * a, a);
+        ${GLOW_OUT}
       }`,
   });
 }
@@ -255,6 +261,8 @@ export class Effects {
   private moteAlpha: THREE.InstancedBufferAttribute;
   readonly lightRequests: LightRequest[] = [];
   maxSparks = 600;
+  /** height of one picture in pixels, when it isn't the window's (vr/) */
+  viewHeight: number | null = null;
   maxDebris = 240;
   maxSmoke = 300;
   maxMotes = 700;
@@ -317,6 +325,7 @@ export class Effects {
           // lit from above, self-shadowed below; the dense middle of a hot puff glows
           vec3 col = vC * (0.85 + 0.3 * vUp) + uHot * vH * t * t;
           gl_FragColor = vec4(col, a);
+          ${SOLID_OUT}
         }`,
     });
     const smokeGeo = new THREE.PlaneGeometry(1, 1);
@@ -339,7 +348,9 @@ export class Effects {
         void main() { vUv = uv; vC = instanceColor; vA = aAlpha; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }`,
       fragmentShader: /* glsl */ `
         uniform sampler2D map; varying vec3 vC; varying float vA; varying vec2 vUv;
-        void main() { float a = texture2D(map, vUv).a * vA; if (a < 0.004) discard; gl_FragColor = vec4(vC * a, a); }`,
+        void main() { float a = texture2D(map, vUv).a * vA; if (a < 0.004) discard; gl_FragColor = vec4(vC * a, a);
+        ${GLOW_OUT}
+        }`,
     });
     const moteGeo = new THREE.PlaneGeometry(1, 1);
     this.moteAlpha = new THREE.InstancedBufferAttribute(new Float32Array(this.maxMotes), 1);
@@ -377,6 +388,7 @@ export class Effects {
           float h = hexEdge(uv);
           float a = (spot*(.091+h*.48) + crest*(.76+h*.34) + rim*.17)*uAmount;
           gl_FragColor = vec4(uColor*1.5 + vec3(crest*.6), a);
+          ${GLOW_OUT}
         }`,
     });
 
@@ -415,6 +427,7 @@ export class Effects {
           float a = (1.0 - smoothstep(0.2, 1.0, r)) * vA * 0.28;
           if (a < 0.003) discard;
           gl_FragColor = vec4(vec3(0.75, 0.85, 1.0) * a, a);
+          ${GLOW_OUT}
         }`,
     });
     this.dust = new THREE.Points(dustGeo, this.dustMat);
@@ -576,6 +589,18 @@ export class Effects {
     this.motes.push({ pos: pos.clone(), vel: vel.clone(), life, max: life, size, color: new THREE.Color(color), spin: new THREE.Vector3(), rot: new THREE.Euler(), drag, grow: 0 });
   }
 
+  /** One of everything that is otherwise made when it is first needed, so its shaders can be compiled early. `clear` puts them away. */
+  prime(): void {
+    const at = new THREE.Vector3(0, -5000, 0);
+    this.flash(at, 0xffffff, 1, 1, 1);
+    this.sphere(at, 0xffffff, 1, 1, 1);
+    this.fireball(at, 0xffffff, 0xffffff, 1, 1, 1);
+    this.ring(at, null, 0xffffff, 1, 1, 1);
+    this.glare(at, 0xffffff, 1, 1);
+    this.slice(at, 1, 1, 1);
+    this.shieldHit(() => at, 1, at, 1);
+  }
+
   update(dt: number, camera: THREE.Camera): void {
     // sprites
     for (let i = this.sprites.length - 1; i >= 0; i--) {
@@ -634,7 +659,7 @@ export class Effects {
       this.dustMat.uniforms.uTime!.value = this.time;
       // point size is in pixels: world size × focal length in pixels / distance
       const fov = (camera as THREE.PerspectiveCamera).fov ?? 70;
-      const px = window.innerHeight * Math.min(2, window.devicePixelRatio || 1);
+      const px = this.viewHeight ?? window.innerHeight * Math.min(2, window.devicePixelRatio || 1);
       this.dustMat.uniforms.uScale!.value = px / (2 * Math.tan((fov * Math.PI) / 360));
     }
     // shield bubbles

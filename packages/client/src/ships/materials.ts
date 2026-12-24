@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Faction } from '@orange/shared';
+import { GLOW_OUT } from '../render/output';
 
 /** 10 saturated accents around the hue wheel, skipping the reserved orange band (10°–50°). */
 export const ACCENT_HUES = [55, 90, 125, 160, 192, 222, 255, 285, 318, 350];
@@ -13,9 +14,8 @@ export function accentText(i: number): string {
   return `hsl(${hue} 90% ${hue >= 210 && hue <= 300 ? 77 : 66}%)`;
 }
 
-const NOISE_GLSL = /* glsl */ `
+export const HULL_NOISE = /* glsl */ `
 float po_hash13(vec3 p3) { p3 = fract(p3 * .1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
-float po_hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float po_noise(vec3 x) {
   vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(po_hash13(i), po_hash13(i + vec3(1,0,0)), f.x), mix(po_hash13(i + vec3(0,1,0)), po_hash13(i + vec3(1,1,0)), f.x), f.y),
@@ -24,7 +24,8 @@ float po_noise(vec3 x) {
 float po_fbm(vec3 p) { return po_noise(p) * 0.55 + po_noise(p * 2.07) * 0.3 + po_noise(p * 4.3) * 0.15; }
 `;
 
-const PANEL_GLSL = /* glsl */ `
+export const HULL_PANELS = /* glsl */ `
+float po_hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 // returns x: panel line mask, y: hatch mask
 vec2 po_panels(vec2 uv) {
   float rowH = 0.85;
@@ -54,26 +55,17 @@ export interface HullUniforms {
   uPaint: { value: THREE.Color };
 }
 
-/** MeshStandardMaterial with the procedural hull detail shader (object-space triplanar, no UVs). */
-export function hullMaterial(name: string, faction: Faction, color: number, metal: number, rough: number, paint?: THREE.Color): THREE.MeshStandardMaterial & { userData: { uniforms: HullUniforms } } {
-  const mat = new THREE.MeshStandardMaterial({ fog: false, name, color, metalness: metal, roughness: rough });
-  const uniforms: HullUniforms = { uDamage: { value: 0 }, uTime: { value: 0 }, uPaint: { value: paint ?? new THREE.Color() } };
-  mat.userData.uniforms = uniforms;
-  const machine = faction === 'machine';
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uDamage = uniforms.uDamage;
-    shader.uniforms.uTime = uniforms.uTime;
-    shader.uniforms.uPaint = uniforms.uPaint;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vObjPos;\nvarying vec3 vObjNormal;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObjPos = position;\nvObjNormal = normal;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vObjPos;\nvarying vec3 vObjNormal;\nuniform float uDamage;\nuniform float uTime;\nuniform vec3 uPaint;\n${NOISE_GLSL}\n${PANEL_GLSL}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>
+/**
+ * A hull's paint, roughness and glow, as steps in a fragment shader. They want `vObjPos`, `vObjNormal`, the uniforms
+ * above and three's names for the rest. Shared with vr/lite.ts, which lights the same hull its own way.
+ */
+export function hullCode(machine: boolean, painted: boolean): { paint: string; rough: string; glow: string } {
+  return {
+    paint: `
         vec3 an = abs(normalize(vObjNormal));
         vec3 tw = an / (an.x + an.y + an.z);
         float detailDark = 0.0;
-        ${!paint ? '' : machine ? `
+        ${!painted ? '' : machine ? `
         // the pilot's color soaks in toward the wingtips
         float soak = smoothstep(1.1, 4.6, abs(vObjPos.x) + .35 * vObjPos.z);
         diffuseColor.rgb = mix(diffuseColor.rgb, uPaint * .8, soak * .62);
@@ -107,28 +99,59 @@ export function hullMaterial(name: string, faction: Faction, color: number, meta
         float scorchN = po_fbm(vObjPos * 1.4 + 3.1);
         float scorch = uDamage > 0.0 ? smoothstep(0.75 - uDamage * 0.35, 0.8 - uDamage * 0.3, scorchN) : 0.0;
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.025, 0.02), scorch * 0.85);
-      `)
-      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      `,
+    rough: `
         ${machine ? `roughnessFactor = clamp(roughnessFactor + (po_noise(vObjPos * 9.0) - 0.5) * 0.25, 0.04, 1.0);`
           : `roughnessFactor = clamp(roughnessFactor + (po_noise(vObjPos * 6.0) - 0.5) * 0.12 + detailDark * 0.2, 0.04, 1.0);`}
         roughnessFactor = mix(roughnessFactor, 0.95, scorch);
-      `)
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      `,
+    glow: `
         float fres = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 3.0);
         ${machine ? `
         vec3 irid = mix(vec3(0.25, 0.35, 1.0), vec3(0.65, 0.3, 1.0), 0.5 + 0.5 * sin(uTime * 0.4 + vObjPos.z * 0.8));
         float flow = .5 + .5 * cos(2.4 * shell.z - uTime * 2.2 + shell.x);
         totalEmissiveRadiance += irid * (.42 * fres + detailDark * (.085 + .42 * flow * flow)) * (1. - .8 * scorch);
         ` : `totalEmissiveRadiance += vec3(.09,.17,.24) * fres;`}
-      `);
+      `,
+  };
+}
+/** The glint and bright edge of a canopy seen from outside. */
+export const CANOPY_GLOW = `
+      vec3 reflected = reflect(-normalize(vViewPosition), normal);
+      float glint = pow(max(0., 1. - abs(reflected.y - .5)), 18.);
+      float edge = pow(1. - max(0., dot(normalize(vViewPosition),normal)), 2.);
+      totalEmissiveRadiance += vec3(.07,.45,.67) * (edge + .62 * glint);
+    `;
+
+export type HullMaterial = THREE.MeshStandardMaterial & { userData: { uniforms: HullUniforms; code: ReturnType<typeof hullCode> } };
+
+/** MeshStandardMaterial with the procedural hull detail shader (object-space triplanar, no UVs). */
+export function hullMaterial(name: string, faction: Faction, color: number, metal: number, rough: number, paint?: THREE.Color): HullMaterial {
+  const mat = new THREE.MeshStandardMaterial({ fog: false, name, color, metalness: metal, roughness: rough });
+  const uniforms: HullUniforms = { uDamage: { value: 0 }, uTime: { value: 0 }, uPaint: { value: paint ?? new THREE.Color() } };
+  mat.userData.uniforms = uniforms;
+  const machine = faction === 'machine', code = hullCode(machine, !!paint);
+  mat.userData.code = code;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uDamage = uniforms.uDamage;
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uPaint = uniforms.uPaint;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vObjPos;\nvarying vec3 vObjNormal;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObjPos = position;\nvObjNormal = normal;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vObjPos;\nvarying vec3 vObjNormal;\nuniform float uDamage;\nuniform float uTime;\nuniform vec3 uPaint;\n${HULL_NOISE}\n${HULL_PANELS}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>${code.paint}`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>${code.rough}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>${code.glow}`);
   };
   mat.customProgramCacheKey = () => `hull-${faction}-${paint ? 'painted' : 'plain'}`;
-  return mat as THREE.MeshStandardMaterial & { userData: { uniforms: HullUniforms } };
+  return mat as HullMaterial;
 }
 
 export interface ShipMaterials {
-  hull: THREE.MeshStandardMaterial & { userData: { uniforms: HullUniforms } };
-  dark: THREE.MeshStandardMaterial & { userData: { uniforms: HullUniforms } };
+  hull: HullMaterial;
+  dark: HullMaterial;
   canopy: THREE.MeshStandardMaterial;
   accent: THREE.MeshStandardMaterial;
   glow: THREE.MeshBasicMaterial;
@@ -145,12 +168,7 @@ export function shipMaterials(faction: Faction, accentIndex: number): ShipMateri
     name: 'canopy', color: 0x0b4760, metalness: 0.78, roughness: 0.12, emissive: new THREE.Color(0x0a2030), emissiveIntensity: 0.2,
   });
   canopy.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-      vec3 reflected = reflect(-normalize(vViewPosition), normal);
-      float glint = pow(max(0., 1. - abs(reflected.y - .5)), 18.);
-      float edge = pow(1. - max(0., dot(normalize(vViewPosition),normal)), 2.);
-      totalEmissiveRadiance += vec3(.07,.45,.67) * (edge + .62 * glint);
-    `);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>${CANOPY_GLOW}`);
   };
   const accent = new THREE.MeshStandardMaterial({ fog: false, name: 'accent', color: acc, metalness: 0.28, roughness: 0.29, emissive: acc, emissiveIntensity: machine ? 0.95 : 0.39 });
   const glowC = new THREE.Color(machine ? 0xb43dff : 0x3fb8ff).multiplyScalar(3.6);
@@ -182,6 +200,7 @@ export function cloakMaterial(): THREE.ShaderMaterial & { uniforms: { uTime: { v
       void main() {
         float f = pow(clamp(1.0 - abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0), 2.5);
         gl_FragColor = vec4(vec3(0.55, 0.75, 1.0) * (f * 1.6 + 0.1), uAlpha + f * 0.25);
+        ${GLOW_OUT}
       }`,
   }) as THREE.ShaderMaterial & { uniforms: { uTime: { value: number }; uAlpha: { value: number } } };
 }

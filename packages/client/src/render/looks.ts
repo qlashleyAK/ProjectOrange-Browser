@@ -60,6 +60,27 @@ export const HANGAR_LOOK: Look = {
 
 export const lookFor = (arenaId: string): Look => LOOKS[arenaId] ?? LOOKS.hollowdeep!;
 
+const _r = new THREE.Vector3(), _u = new THREE.Vector3(), _n = new THREE.Vector3(), _c = new THREE.Color();
+const ramp = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const CARDS = [
+  { at: [0.25, 1, 0.2], up: [0, 0, 1], size: [0.8, 0.34], of: 'key', gain: 9 },
+  { at: [-0.9, 0.35, -0.5], up: [0, 1, 0], size: [0.16, 0.7], of: 'key', gain: 3.6 },
+  { at: [1, 0.12, 0.35], up: [0, 1, 0], size: [0.7, 0.1], of: 'rim', gain: 5 },
+] as const;
+/** The light arriving from one direction (a unit vector) under a look: the dome below, worked out without a GPU. */
+export function environmentAt({ env }: Look, d: THREE.Vector3, out: THREE.Color): THREE.Color {
+  out.set(env.horizon).lerp(_c.set(d.y > 0 ? env.zenith : env.ground), Math.abs(d.y) ** (d.y > 0 ? 0.55 : 0.35));
+  for (const { at, up, size, of, gain } of CARDS) {
+    const f = d.dot(_n.set(at[0], at[1], at[2]).normalize());
+    if (f <= 0) continue;
+    _r.set(up[0], up[1], up[2]).cross(_n).normalize();
+    _u.crossVectors(_n, _r);
+    const out2 = Math.max(Math.abs(d.dot(_r) / f) - size[0], Math.abs(d.dot(_u) / f) - size[1]);
+    out.add(_c.set(env[of]).multiplyScalar(gain * (1 - ramp(-0.1, 0.12, out2))));
+  }
+  return out;
+}
+
 /** A soft gradient dome with an overhead key card and a colored strip, rendered once per look into a PMREM. */
 export function environmentTexture(renderer: THREE.WebGLRenderer, look: Look): THREE.Texture {
   const { env } = look;

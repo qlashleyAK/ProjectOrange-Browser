@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { BULWARK_DISTANCE, BULWARK_RADIUS, CLASSES, POWERUP_KINDS, POWERUPS, type PowerupKind } from '@orange/shared';
+import { BULWARK_DISTANCE, BULWARK_RADIUS, CLASSES, POWERUP_KINDS, POWERUPS, type ClassId, type PowerupKind } from '@orange/shared';
 import { EngineWake } from './wake';
 import { accentColor, cloakMaterial } from '../ships/materials';
 import { buildShip, type ShipModel } from '../ships/models';
 import type { ShipView } from '../view';
 import type { Effects, LightRequest } from './effects';
+import { GLOW_OUT } from './output';
 
 /** Exhaust plume, unit radius at the nozzle (z 0) swelling slightly then tapering to a point at z 1. */
 const plumeGeo = (() => {
@@ -50,6 +51,7 @@ function plumeMaterial(color: THREE.Color, seed: number): PlumeMaterial {
         float a = fade * (0.18 + 0.82 * core) * diamonds * flicker * uOpacity;
         col += mix(uColor, vec3(peak), .25) * (.45*jet + .4*knot);
         gl_FragColor = vec4(col, a);
+        ${GLOW_OUT}
       }`,
   }) as PlumeMaterial;
 }
@@ -80,6 +82,7 @@ function bulwarkMaterial(): THREE.ShaderMaterial {
         float crack = step(uHealth + 0.15, h21(floor(vP * 1.4))) * 0.8;
         float a = edge * (0.12 + h * 0.5 + ripple * 0.5 + smoothstep(0.85, 1.0, r) * 0.7) * (1.0 - crack * 0.85);
         gl_FragColor = vec4(vec3(0.6, 0.45, 1.0) * a * 2.2, a);
+        ${GLOW_OUT}
       }`,
   });
 }
@@ -112,6 +115,7 @@ function auraMaterial(): THREE.ShaderMaterial {
         else pat = pow(0.5 + 0.5 * sin(atan(p.y, p.x) * 9.0), 8.0) * smoothstep(-1.0, 1.0, p.z) * (0.6 + 0.4 * sin(p.z * 10.0 - uTime * 30.0));
         float a = (rim * 0.8 + pat * (0.22 + rim * 0.7)) * uAlpha;
         gl_FragColor = vec4(uColor * a * 1.8, a);
+        ${GLOW_OUT}
       }`,
   });
 }
@@ -157,6 +161,17 @@ export class ShipRenderer {
     if (!e || !e.root.visible) return null;
     const m = e.model.muzzles[index % Math.max(1, e.model.muzzles.length)];
     return m ? m.getWorldPosition(out) : e.root.getWorldPosition(out);
+  }
+
+  /** Every ship's model, for whoever wants to dress them differently (vr/lite.ts). */
+  *models(): Iterable<ShipModel> { for (const e of this.entries.values()) yield e.model; }
+
+  /** A ship with all its trimmings that isn't in the match, so its shaders can be compiled before one arrives. Never freed: keep it. */
+  sample(classId: ClassId): { root: THREE.Object3D; model: ShipModel } {
+    const { root, wake, model, cloakMat } = this.create({ id: -1, classId, accent: 0, pos: { x: 0, y: 0, z: 0 } } as ShipView);
+    root.add(wake.mesh, new THREE.Mesh(plumeGeo, cloakMat));
+    root.removeFromParent();
+    return { root, model };
   }
 
   rootOf(id: number): THREE.Object3D | null { return this.entries.get(id)?.root ?? null; }

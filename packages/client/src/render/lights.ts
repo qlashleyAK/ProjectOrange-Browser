@@ -24,8 +24,8 @@ const _p = new THREE.Vector3();
  * moon (outdoor maps) the moon casts instead, with the arena's solid geometry as casters too.
  */
 export class LightRig {
-  private statics: THREE.PointLight[] = [];
-  private dynamics: THREE.PointLight[] = [];
+  readonly statics: THREE.PointLight[] = [];
+  readonly dynamics: THREE.PointLight[] = [];
   readonly hemi: THREE.HemisphereLight;
   readonly moon: THREE.DirectionalLight;
   dynamicLimit = DYNAMIC_LIGHTS;

@@ -2,6 +2,7 @@ export type Quality = 'low' | 'default' | 'high';
 export type MouseMode = 'direct' | 'joystick';
 /** auto = touch controls on phones/tablets, keyboard + mouse elsewhere */
 export type ControlScheme = 'auto' | 'touch' | 'kbm';
+export type Comfort = 'off' | 'light' | 'strong';
 
 export interface Settings {
   name: string;
@@ -36,6 +37,17 @@ export interface Settings {
   controls: ControlScheme;
   /** touch look speed (drag on the right half of the screen) */
   touchLook: number;
+  /**
+   * VR motion comfort: the edge of the outside world darkens while the ship turns (the cockpit never does), and the
+   * barrel roll of a dodge is left out of what the pilot sees. `off` is the raw ride.
+   */
+  vrComfort: Comfort;
+  /** VR: turn rate at full thumbstick, as a share of what the ship can do */
+  vrTurnSpeed: number;
+  /** VR: swap the hands, so the left one steers and fires */
+  vrLeftHanded: boolean;
+  /** VR: controller rumble */
+  vrHaptics: boolean;
 }
 
 const DEFAULTS: Settings = {
@@ -68,6 +80,10 @@ const DEFAULTS: Settings = {
   token: '',
   controls: 'auto',
   touchLook: 1,
+  vrComfort: 'light',
+  vrTurnSpeed: 0.8,
+  vrLeftHanded: false,
+  vrHaptics: true,
 };
 
 const KEY = 'orange.settings.v1';

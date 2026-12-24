@@ -34,6 +34,15 @@ export interface PauseActions {
   online: boolean;
 }
 
+export interface MenuAction { label: string; fn: () => void }
+
+/** What the menu is asking, for a front end that can't show DOM (the cockpit's own menu in VR). */
+export type MenuState =
+  | { kind: 'hidden' }
+  | { kind: 'main'; actions: MainMenuActions; room: string | null }
+  | { kind: 'pause'; actions: PauseActions }
+  | { kind: 'message'; title: string; sub: string; actions: MenuAction[] };
+
 const KEYS: [string, string][] = [
   ['W / S', 'Thrust forward / back'], ['A / D', 'Strafe (double-tap: dodge)'], ['Space / Z', 'Up / down'],
   ['Mouse', 'Pitch / yaw'], ['Q / E', 'Roll'], ['Shift', 'Boost'], ['F', 'Brake'], ['V + dir', 'Dodge'],
@@ -84,6 +93,11 @@ export class Menu {
   private size: ScreenSize = 'main';
   /** where the orange behind this screen sits, in CSS pixels */
   orb: OrbPlace;
+  state: MenuState = { kind: 'hidden' };
+  /** opens the cockpit in a headset; null when this browser has none (then no button is shown) */
+  enterVr: (() => void) | null = null;
+  /** why the headset didn't start, under the button that tried */
+  vrError: string | null = null;
 
   constructor(container: HTMLElement) {
     this.root = h('div', 'menu hidden', container);
@@ -140,7 +154,17 @@ export class Menu {
     if (el) { el.textContent = text ?? ''; el.classList.toggle('hidden', !text); }
   }
 
-  hide(): void { this.isOpen = false; this.screen = null; this.root.classList.add('hidden'); document.body.classList.remove('menu-open'); this.back = null; }
+  /** Redraw the open screen if something it offers has changed; screens with typing in them are left alone. */
+  refresh(): void {
+    if (this.screen === 'main' && this.state.kind === 'main') this.showMain(this.state.actions, this.state.room);
+    else if (this.screen === 'pause' && this.state.kind === 'pause') this.showPause(this.state.actions);
+  }
+
+  private vrButton(p: HTMLElement): void {
+    if (this.enterVr) button(p, 'Enter VR', this.vrError ?? 'Fly from inside the cockpit', this.enterVr, false, 'vr');
+  }
+
+  hide(): void { this.state = { kind: 'hidden' }; this.isOpen = false; this.screen = null; this.root.classList.add('hidden'); document.body.classList.remove('menu-open'); this.back = null; }
 
   /** Esc inside a sub-screen returns to the previous screen; returns false if there is none. */
   goBack(): boolean { if (!this.back) return false; const b = this.back; this.back = null; b(); return true; }
@@ -150,6 +174,7 @@ export class Menu {
     const p = this.open('main');
     p.classList.add('front');
     this.back = null;
+    this.state = { kind: 'main', actions: a, room: roomFromUrl };
     h('h1', '', p, `<span>Project</span> <strong>${LEAF}Orange</strong>`);
     const pres = h('div', 'presence', p, esc(this.presenceText ?? ''));
     pres.classList.toggle('hidden', !this.presenceText);
@@ -183,6 +208,7 @@ export class Menu {
     }
     button(list, 'Practice vs bots', `${map.name}, offline, ${settings.botSkill} bots`, () => { commit(); a.practice(); }, offline);
     if (!offline) button(list, 'Private match', 'Create a room or join by code', () => { commit(); this.showPrivate(a, toMain); });
+    this.vrButton(list);
     const more = h('div', 'btn-row', p);
     if (offline) {
       button(more, 'Flight controls', '', () => { commit(); this.showControls(toMain); });
@@ -404,9 +430,11 @@ export class Menu {
   showPause(a: PauseActions): void {
     const p = this.open('pause');
     this.back = null;
+    this.state = { kind: 'pause', actions: a };
     h('h2', '', p, a.online ? 'Menu' : 'Paused');
     if (a.online) h('div', 'sub', p, 'The match keeps running while this menu is open.');
     button(p, 'Resume', 'Click to recapture the mouse', a.resume, true);
+    this.vrButton(p);
     if (a.inviteLink) {
       const link = a.inviteLink;
       button(p, 'Copy invite link', link, () => void copyText(link).then(() => { const b = p.querySelector('.copied'); if (b) b.textContent = 'Copied!'; }));
@@ -433,9 +461,10 @@ export class Menu {
     button(p, 'Back', '', back, false, 'back');
   }
 
-  showMessage(title: string, sub: string, actions: { label: string; fn: () => void }[] = []): void {
+  showMessage(title: string, sub: string, actions: MenuAction[] = []): void {
     const p = this.open(`message:${title}`);
     this.back = null;
+    this.state = { kind: 'message', title, sub, actions };
     h('h2', '', p, esc(title));
     if (sub) h('div', 'sub', p, esc(sub));
     actions.forEach((x, i) => button(p, x.label, '', x.fn, i === 0));
