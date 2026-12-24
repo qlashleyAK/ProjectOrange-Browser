@@ -120,6 +120,7 @@ orange/
 │   │   ├── arena/                arena mesh builder from blueprint, materials, lights, signs
 │   │   ├── render/               scene, camera rigs, projectiles, pickups, effects, post
 │   │   ├── hud/                  DOM HUD (Section 16)
+│   │   ├── vr/                   the headset: cockpits, Touch controllers, menus in 3D (Section 23)
 │   │   ├── audio/
 │   │   ├── net/                  connection, clock sync, prediction, interpolation
 │   │   └── modes/                offline (local GameSim) | online
@@ -890,6 +891,7 @@ WaitingForPlayers → Warmup (5 s; 3 s offline) → InProgress → PostMatch (12
 - Call `preventDefault` on every handled key (Tab, Space).
 - In Chromium fullscreen, use `navigator.keyboard.lock()` where available.
 - Test every binding in Chrome, Firefox, and Safari.
+- Touch controllers in a headset: Section 23.2.
 
 ### 10.2 Mouse
 
@@ -918,6 +920,7 @@ WaitingForPlayers → Warmup (5 s; 3 s offline) → InProgress → PostMatch (12
   - Machine ships draw a red-tinted scanner overlay with a scan-line sweep.
 - **Screen shake:** trauma-based. Own hits +0.25, nearby explosions by
   distance, Repel +0.4. Decays at 1.5/s. Toggleable.
+- **Headset:** Section 23.1. There the head is the camera.
 
 ---
 
@@ -1867,6 +1870,7 @@ Sound list:
   particles.
 - **Rapier WASM:** load it in parallel with the menu, so the first match
   doesn't wait on it.
+- **Headset:** Section 23.5.
 
 ---
 
@@ -1903,7 +1907,8 @@ Sound list:
 
 > **[RATIFIED 2026-11-08]** — owner reviewed all 19 defaults as shipped in
 > build 0.2.0 (staging, sfo3) and signed off: defaults stand. Overrides come
-> as new numbered entries here.
+> as new numbered entries here. Entries 21 to 25 came with the headset version
+> (Section 23) and have not been reviewed yet.
 
 | # | Topic | Default |
 |---|---|---|
@@ -1927,6 +1932,11 @@ Sound list:
 | 18 | Ship/faction names | Placeholders: Dart, Mule, Scythe, Brute; Fleet, Machine |
 | 19 | Auto-level roll | Off by default (setting) |
 | 20 | Announcer | Optional, synthesized |
+| 21 | Aim in a headset | The right stick turns the ship; the head only looks |
+| 22 | Dodge in a headset | The roll is left out of the pilot's view (Comfort: Off brings it back) |
+| 23 | Headset comfort | Light: the glass darkens at the edges in hard turns. Turn speed 80% |
+| 24 | Headset refresh rate | 72 Hz: a late frame hurts more than 90 Hz helps |
+| 25 | Only on the page | Ranked, private rooms by code, leaderboards, profile |
 
 ---
 
@@ -1984,6 +1994,7 @@ All headless with Vitest unless noted.
   unbounded entity counts, no stuck warnings.
   `scripts/soak.ts <min> <skill> rotation` plays through the whole rotation
   instead of one map.
+- **Headset:** Section 23.6.
 - **Manual playtest checklist per milestone:**
   - KBM and gamepad feel;
   - all 4 classes;
@@ -2055,3 +2066,125 @@ duplicate kills or pickups.
 - a second arena via the same blueprint system (or seeded procedural
   blueprints, validated by the same tests);
 - leaderboards, mobile touch controls, WebTransport datagrams, spectator mode.
+
+---
+
+## 23. The headset (WebXR)
+
+The same game from inside the ship, for **Meta Quest 3** and its Touch
+controllers, in the headset's own browser. Nothing about a match changes: the
+same sim, the same `InputCmd`, the same rooms, with pilots on pages and pilots
+in headsets in one fight. `client/vr/` is a separate download that a browser
+fetches only after it has reported a headset.
+
+### 23.1 The seat
+
+- The cockpit is bolted to the ship and the pilot sits in it. **The head looks,
+  the right stick aims** (Section 4.8). Leaning moves the eye inside the cockpit.
+- Each ship has its own cockpit, built in code like its hull, and the pilot sees
+  the real hull over the edge of the canopy:
+
+  | Ship | Cockpit |
+  |---|---|
+  | Dart | a narrow tub under a bubble with two thin hoops |
+  | Mule | a wide cab with flat glass, breakers overhead and a crate of fruit |
+  | Scythe | a ribcage, looking out between its jaws |
+  | Brute | ten centimeters of armor with a slit in it |
+
+- The seat goes under the head when the pilot enters VR, when they hold the Meta
+  button, and from "Recenter seat" in the pause menu. It takes only the heading,
+  so the cockpit is never left crooked.
+- **Comfort** (Off, Light, Strong):
+  - in a hard turn the glass darkens from the edges inward. The cockpit in front
+    of it never does: a frame that holds still is what settles a stomach;
+  - a dodge spins the ship right round in half a second. That spin is left out
+    of the view, and the sticks keep meaning what they look like they mean;
+  - no screen shake at any setting. A hit shakes the hologram of the ship,
+    lights the cockpit and pulses the controllers.
+
+### 23.2 Controls
+
+| | Throttle hand (left) | Stick hand (right) |
+|---|---|---|
+| Stick | thrust, strafe | yaw, pitch (forward = nose up, as on a gamepad) |
+| Stick click | boost, until the stick is back in the middle | Repel |
+| Trigger | hold to lock, release to fire | primary fire |
+| Grip | down | up |
+| Lower button (X / A) | roll left | dodge, the way the ship is being pushed |
+| Upper button (Y / B) | roll right | class ability |
+
+- Both grips: brake. Both sticks held in for 0.45 s: the menu.
+- Settings in the headset: comfort, turn speed, hands swapped, pitch, flight
+  assist, rumble, flashes, volume.
+- A trigger that worked a menu doesn't fire until it has been let go of once.
+- Taking the headset off, opening its own menu or putting both controllers down
+  pauses a match that can pause.
+
+### 23.3 What the pilot reads
+
+Everything in Section 16, on the ship instead of on the glass:
+
+| On the page | In the cockpit |
+|---|---|
+| Reticle, lead pip, target brackets | in the world, each at the distance of what it marks, so the eyes don't refocus |
+| Shield and hull | middle display: rings around a hologram of the ship, marked on the side a hit came from |
+| Energy, boost, dodge | left display |
+| Secondary, lock, ability, Repel | right display |
+| Power | half an orange under a glass dome that fills with juice |
+| Warnings | lamps over the middle display, arrows around the sight |
+| Off-screen enemies | a radar disc with contacts on stalks above and below it. It shows only what the page's HUD would: in sight and within 600 m |
+| Timer, kills, room | a clock on the dashboard; the room's name under the radar |
+| Toasts, banners, kill feed | around the sight |
+
+The menus are the page's (`ui/menu.ts` says what it is asking, `vr/screens.ts`
+says it again in 3D): the orange on the left with the choices, what they are
+about on the right. A laser from either hand works them, and so do a thumbstick
+and the lower button.
+
+### 23.4 Rendering
+
+- three draws both eyes straight into the headset's 4× multisampled buffers.
+  There is no composer, so no bloom, ambient occlusion or shadows. Every material
+  runs the grade of Section 14.2 on its own output (`vr/grade.ts`), and the arenas
+  keep their looks.
+- Walls and ships wear stand-ins for their materials while the headset is on
+  (`vr/lite.ts`): the same patterns, read from two small noise textures instead of
+  worked out per pixel, and lit by one loop over at most nine lamps. Taking the
+  headset off puts the originals back.
+- **A headset must never stop drawing.** Shaders are compiled a few at a time
+  while the pilot looks at the menu (`vr/warmup.ts`), and a match stays behind the
+  menu until its map is ready. During a match, never change how many lights are
+  visible: three would recompile every lit material.
+- `vr/pace.ts` watches for late frames and gives up sharpness to get back on
+  time: the edges of the view first, then resolution, down to 70%.
+- Menus and instruments are vector shapes and distance-field letters
+  (`vr/ink.ts`, `vr/glyphs.ts`), one draw call per surface, sharp at any angle.
+
+### 23.5 Budgets
+
+| Item | Budget | Now |
+|---|---|---|
+| Frame | 13.9 ms (72 Hz) | not measured yet |
+| Draw calls, both eyes | < 450 | 140 to 180 is typical, 418 the most (Hollowdeep, from the ends of the long axis) |
+| Triangles, both eyes | < 500k | 200k to 270k is typical, 488k the most |
+| One cockpit | < 50k triangles, 5 draw calls | 28k (Dart) to 46k (Mule) |
+| Download | < 100 KB gzip on top of the page | 61 KB |
+
+### 23.6 Testing
+
+- **Vitest:** `packages/client/test/vr-*.test.ts` covers the controllers, the
+  seat, each cockpit (budget, holes, a clear view ahead, every menu readable from
+  every seat), the menus and the stand-in materials.
+- **An emulated Quest 3:** `pnpm repro vr-smoke` flies a practice match with
+  controllers only, in CI too. `pnpm repro vr-online` goes through an invite link,
+  Quick Match and the daily challenge.
+- **On a real headset.** An emulator can't show any of this, and none of it has
+  been checked yet:
+  - frame rate with eight ships in Hollowdeep, looking along its long axis, and
+    in Gloamwood (the OVR Metrics Tool shows both frame rate and resolution);
+  - whether the smallest letters on the displays can be read;
+  - comfort over a whole match, at Light and at Off;
+  - whether the seat height and the reach to the stick and throttle feel right;
+  - rumble, and the Meta button's own recenter;
+  - WebXR projection layers, which is how the headset's browser takes the
+    picture. The emulator has none, so they have only been tried with stand-ins.
