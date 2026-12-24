@@ -68,18 +68,18 @@ export class TouchControls {
     // buttons
     const right = div('tc-buttons', this.root);
     const defs: ButtonDef[] = [
-      { id: 'fire', label: 'FIRE', hold: InputFlag.Primary, look: true },
-      { id: 'missile', label: 'LOCK', hold: InputFlag.Secondary },
-      { id: 'boost', label: 'BOOST', hold: InputFlag.Boost },
-      { id: 'dodge', label: 'DODGE', tap: () => this.input.touchDodge() },
-      { id: 'ability', label: 'ABILITY', tap: () => this.input.latchTouch(InputFlag.Ability) },
-      { id: 'repel', label: 'REPEL', tap: () => this.input.latchTouch(InputFlag.Repel) },
-      { id: 'brake', label: 'BRAKE', hold: InputFlag.Brake },
+      { id: 'fire', label: 'Fire', hold: InputFlag.Primary, look: true },
+      { id: 'missile', label: 'Lock', hold: InputFlag.Secondary },
+      { id: 'boost', label: 'Boost', hold: InputFlag.Boost },
+      { id: 'dodge', label: 'Dodge', tap: () => this.input.touchDodge() },
+      { id: 'ability', label: 'Ability', tap: () => this.input.latchTouch(InputFlag.Ability) },
+      { id: 'repel', label: 'Repel', tap: () => this.input.latchTouch(InputFlag.Repel) },
+      { id: 'brake', label: 'Brake', hold: InputFlag.Brake },
     ];
     for (const d of defs) this.button(right, d);
     const climb = div('tc-climb', this.root);
-    this.climbButton(climb, 'UP', this.upHeld);
-    this.climbButton(climb, 'DOWN', this.downHeld);
+    this.climbButton(climb, 'Up', this.upHeld);
+    this.climbButton(climb, 'Down', this.downHeld);
     const top = div('tc-top', this.root);
     const menu = div('tc-btn tc-small', top); menu.textContent = '☰'; menu.setAttribute('aria-label', 'Menu');
     menu.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); actions.menu(); });

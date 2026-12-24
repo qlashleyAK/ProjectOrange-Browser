@@ -276,7 +276,7 @@ function signTexture(text: string, color: THREE.Color, arrow: 'none' | 'right'):
   ctx.fillRect(0,91,512,5);
   for (let i = 0; i < 5; i++) ctx.fillRect(421+i*19,0,14,6);
   ctx.fillStyle = css;
-  ctx.font = 'italic 800 50px system-ui, sans-serif';
+  ctx.font = "italic 700 58px 'Barlow Condensed', system-ui, sans-serif";
   ctx.textBaseline = 'middle';
   ctx.textAlign = arrow === 'right' ? 'left' : 'center';
   const label = text.toUpperCase();
@@ -301,7 +301,7 @@ function levelTexture(text: string, color: THREE.Color): THREE.CanvasTexture {
   ctx.fillStyle = css;
   ctx.fillRect(0, 0, 256, 256);
   ctx.fillStyle = 'rgb(18,20,24)';
-  ctx.font = 'bold 150px system-ui, sans-serif';
+  ctx.font = "700 170px 'Barlow Condensed', system-ui, sans-serif";
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(text, 128, 136, 236);
   const tex = new THREE.CanvasTexture(c);

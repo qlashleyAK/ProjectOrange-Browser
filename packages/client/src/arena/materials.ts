@@ -132,7 +132,7 @@ function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
       diffuseColor.rgb *= 1.0 - wet * 0.35;
       detail = n2 * 0.6 + fc.y * 0.3 - wet * 1.6 - joint * 0.3;
       // facets step at their edges, which a derivative bump would draw as dotted seams; their slope goes in whole
-      slope = tilt * 0.55 * sharp;
+      slope = tilt * 0.36 * sharp;
       height = (n2 - 0.5) * 0.25 + n3 * 0.05 - joint * 0.06;
       ${o.veins ? `
       // ore veins: two sets of jagged, wandering planar seams in patches, pinching and swelling, glowing hottest in pockets.
@@ -225,22 +225,22 @@ function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
       detail = 0.45 + furrow * 0.4 - moss * 0.5;
       height = (furrow - 0.5) * 0.12 + (furrow2 - 0.5) * 0.04 - knot * 0.08 + moss * 0.03;`;
     case 'moss': return `
-      // leaf-litter and moss over damp earth: lumps, wet hollows, pale grit
-      float big = pa_fbm(vWPos * 0.04);
-      float mid = pa_fbmAA(vWPos * 0.28, pxw * 0.28);
-      float grit = pa_noiseAA(vWPos * 2.8 + 2.0, pxw * 2.8);
-      float wet = smoothstep(0.62, 0.78, pa_fbm(vWPos * 0.055 + 8.0)) * dom.y;
-      float tuft = smoothstep(0.58, 0.82, pa_noiseAA(vWPos * 0.7 + 15.0, pxw * 0.7));
-      diffuseColor.rgb *= 0.55 + 0.65 * big;
-      diffuseColor.rgb *= 0.78 + 0.32 * mid;
-      diffuseColor.rgb *= 0.88 + 0.16 * grit;
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.22, 0.30, 0.24), tuft * 0.45);
-      diffuseColor.rgb *= 1.0 - wet * 0.4;
-      float glade = smoothstep(.26,.71,pa_fbm(vWPos*.018));
-      diffuseColor.rgb *= mix(vec3(.35,.52,.85),vec3(.64,1.04,.82),glade);
-      totalEmissiveRadiance += vec3(.008,.058,.06)*tuft*glade*glade;
-      detail = mid - wet * 1.4 + tuft * 0.2;
-      height = (mid - 0.5) * 0.45 + (big - 0.5) * 0.7 + grit * 0.04 + tuft * 0.08;`;
+      // moss over damp earth: broad glades and hollows that melt into each other, fine tufts and litter up close
+      float big = pa_fbm(vWPos * 0.021);
+      float mid = pa_fbmAA(vWPos * 0.19, pxw * 0.19);
+      float tuft = pa_noiseAA(vWPos * 1.5 + 15.0, pxw * 1.5);
+      float blade = pa_noiseAA(vWPos * vec3(5.2, 1.4, 5.2) + 2.0, pxw * 5.2);
+      float glade = smoothstep(0.3, 0.68, big * 0.75 + mid * 0.25);
+      float wet = smoothstep(0.6, 0.76, pa_fbm(vWPos * 0.043 + 8.0)) * dom.y;
+      vec3 earth = vec3(0.36, 0.44, 0.52), green = vec3(0.52, 0.98, 0.72);
+      diffuseColor.rgb *= mix(earth, green, glade * (0.55 + 0.45 * tuft));
+      diffuseColor.rgb *= 0.72 + 0.4 * mid;
+      diffuseColor.rgb *= 0.74 + 0.28 * tuft + 0.24 * blade;
+      diffuseColor.rgb *= 1.0 - wet * 0.45;
+      // spores catch the moon in the thick of a glade
+      totalEmissiveRadiance += vec3(0.004, 0.034, 0.03) * glade * glade * smoothstep(0.62, 0.9, tuft);
+      detail = 0.55 + tuft * 0.25 - wet * 1.7;
+      height = (mid - 0.5) * 0.5 + (tuft - 0.5) * 0.16 + blade * 0.05;`;
     case 'grate': return `
       // flat-bar grating: dark gaps, averaged out far away
       vec2 gpx = max(fwidth(puv), vec2(1e-4));
@@ -325,24 +325,44 @@ function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
       diffuseColor.rgb *= 0.85 + 0.3 * pa_fbm(vWPos * 0.09);
       detail = 0.7;`;
     case 'metal': return `
-      float gx = pa_grid(vWPos.zy, ${panel}, 0.06), gy = pa_grid(vWPos.xz, ${panel}, 0.06), gz = pa_grid(vWPos.xy, ${panel}, 0.06);
-      float lines = gx * tw.x + gy * tw.y + gz * tw.z;
-      // leave out the face's own axis: a wall lying exactly on a panel boundary would pick a cell per pixel
-      vec3 cell = floor(vWPos * (1.0 - dom) / ${panel});
-      float tint = mix(pa_hash(cell + vec3(3.0)), 0.5, smoothstep(0.1, 0.3, pxw / ${panel}));
-      diffuseColor.rgb *= 0.86 + 0.22 * tint;
-      float grime = pa_fbm(vWPos * 0.08) * 0.6 + pa_noiseAA(vWPos * 1.7, pxw * 1.7) * 0.4;
-      diffuseColor.rgb *= 1.0 - lines * 0.5;
-      diffuseColor.rgb *= 0.75 + 0.35 * grime;
-      vec2 panelUV = fract(puv / ${panel});
-      vec2 edge = min(panelUV, 1.-panelUV);
-      float nearDetail = 1.-smoothstep(.04,.2,pxw / ${panel});
-      float bolts = 1.-smoothstep(.008,.023,length(edge-.05));
-      float notch = (1.-smoothstep(.010,.024,abs(edge.x-.08))) * smoothstep(.27,.29,edge.y);
-      diffuseColor.rgb *= mix(vec3(.52,.65,.87), vec3(1.06,1.12,1.19), tint);
-      diffuseColor.rgb *= 1. - nearDetail*(bolts*.84 + notch*.6);
-      totalEmissiveRadiance += vec3(.02,.35,.57) * notch * nearDetail * step(.9,tint);
-      detail = grime + lines*.45;`;
+      // cladding: tall plates between standing ribs, with milled lips along the joints. A few plates are louvred
+      // vents. Tone varies by plate only a little, so a hall reads as one wall instead of a mosaic.
+      vec2 size = vec2(3.4, 5.2) * ${panel};
+      float side3 = dom.x * 3.0 + dom.y * 5.0;
+      vec2 pl = puv / size;
+      float column = floor(pl.x);
+      pl.y += 0.5 * mod(column, 2.0);
+      vec2 id = floor(pl), pf = fract(pl);
+      vec2 away = min(pf, 1.0 - pf) * size;
+      float e = min(away.x, away.y);
+      vec2 fwq = max(fwidth(puv), vec2(1e-4));
+      float aa = max(fwq.x, fwq.y);
+      float close = 1.0 - smoothstep(0.08, 0.5, aa);
+      float keep = 1.0 - smoothstep(0.12, 0.35, aa / size.y);
+      float tone = pa_hash(vec3(id, side3));
+      float seam = (1.0 - smoothstep(0.05, 0.07 + aa, e)) * min(1.0, 0.16 / aa) * keep;
+      // the ribs: a broad raised bar down every other joint
+      float bar = abs(abs(puv.x / size.x) - 2.0 * floor(abs(puv.x / size.x) * 0.5 + 0.5)) * size.x;
+      float rib = (1.0 - smoothstep(0.7, 0.72 + aa, bar)) * keep;
+      float shade = (1.0 - smoothstep(0.72, 2.6, bar)) * (1.0 - rib) * keep;
+      float lip = (1.0 - smoothstep(0.03, 0.05 + aa, abs(e - 0.17))) * close * (1.0 - rib);
+      float grime = pa_fbmAA(vWPos * 0.09, pxw * 0.09);
+      float scuff = pa_noiseAA(vWPos * 1.9 + 4.0, pxw * 1.9);
+      float streak = pa_noiseAA(vec3(vWPos.x * 0.9, vWPos.y * 0.05, vWPos.z * 0.9), pxw * 0.9) * (1.0 - dom.y);
+      float vent = step(0.86, tone) * smoothstep(0.4, 0.42 + aa, e) * keep;
+      float slat = pa_stripe(puv.y / 0.62);
+      diffuseColor.rgb *= 0.9 + 0.16 * mix(0.5, tone, keep);
+      diffuseColor.rgb *= 0.66 + 0.55 * grime;
+      diffuseColor.rgb *= 0.93 + 0.12 * scuff;
+      diffuseColor.rgb *= 1.0 - smoothstep(0.55, 0.85, streak) * 0.22;
+      diffuseColor.rgb *= 1.0 - vent * mix(0.42, 0.75 * slat, close);
+      diffuseColor.rgb *= 1.0 - seam * 0.6 * (1.0 - rib);
+      diffuseColor.rgb *= 1.0 + rib * 0.42 - shade * 0.3;
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.7 + 0.012, lip * (0.35 + 0.65 * scuff));
+      float bolt = (1.0 - smoothstep(0.05, 0.07 + aa, length(away - 0.42))) * close;
+      diffuseColor.rgb *= 1.0 - bolt * 0.55;
+      detail = 0.35 + grime * 0.4 + scuff * 0.25 + seam * 0.6 - lip * 0.8;
+      height = -seam * 0.03 + rib * 0.08 + lip * 0.015 - vent * slat * 0.05 * close;`;
   }
 }
 
@@ -478,6 +498,24 @@ export function glowMaterial(color: number, intensity: number, name = 'glow'): T
   return new THREE.MeshBasicMaterial({ name, color: new THREE.Color(color).multiplyScalar(intensity) });
 }
 
+/** Lit from inside: each facet glows by how edge-on it is, so the shards keep their planes instead of going flat. */
+function crystalMaterial(color: number): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    name: 'p-crystal', color, metalness: 0.15, roughness: 0.12, emissive: color, emissiveIntensity: 1.5, flatShading: true,
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= .45;')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        float graze = 1. - abs(dot(normalize(vViewPosition), normal));
+        float plane = .5 + .5 * dot(normal, vec3(.28, .84, .46));
+        totalEmissiveRadiance *= .1 + .34 * plane * plane + 1.25 * pow(graze, 3.);
+        totalEmissiveRadiance += vec3(.5) * pow(graze, 7.);`);
+  };
+  mat.customProgramCacheKey = () => 'arena-crystal';
+  return mat;
+}
+
 type SurfaceSpec = { color: number; surface: ArenaSurface; panel: number; metal: number; rough: number; stains?: boolean; veins?: number; bump?: number };
 const MINE_ROCK: SurfaceSpec = { color: 0x50586b, surface: 'minerock', panel: 3, metal: 0.04, rough: 0.86, veins: 1, bump: 1 };
 const DIRT: SurfaceSpec = { color: 0x3f4146, surface: 'dirt', panel: 3, metal: 0.02, rough: 0.95, bump: 1 };
@@ -486,13 +524,13 @@ const THEME_COLORS: Record<Theme, SurfaceSpec> = {
   works: { color: 0x545768, surface: 'shotcrete', panel: 3, metal: 0.02, rough: 0.9, bump: 1 },
   cave: { ...MINE_ROCK, color: 0x55575f, veins: 1.6 },
   drift: { ...MINE_ROCK, veins: 0.5 },
-  refinery: { color: 0x495674, surface: 'metal', panel: 4, metal: 0.6, rough: 0.55 },
-  industrial: { color: 0x584057, surface: 'metal', panel: 3, metal: 0.65, rough: 0.6 },
-  hangar: { color: 0x7e868f, surface: 'metal', panel: 5, metal: 0.5, rough: 0.45 },
-  reactor: { color: 0x305653, surface: 'metal', panel: 2.5, metal: 0.7, rough: 0.5 },
-  rock: { color: 0x494c52, surface: 'rock', panel: 3, metal: 0.05, rough: 0.92 },
-  machinery: { color: 0x51565a, surface: 'metal', panel: 3.5, metal: 0.6, rough: 0.65 },
-  tunnel: { color: 0x4c5158, surface: 'metal', panel: 2, metal: 0.55, rough: 0.6 },
+  refinery: { color: 0x5a6788, surface: 'metal', panel: 4, metal: 0.6, rough: 0.55, bump: 1 },
+  industrial: { color: 0x6b566c, surface: 'metal', panel: 3, metal: 0.65, rough: 0.6, bump: 1 },
+  hangar: { color: 0x7e868f, surface: 'metal', panel: 5, metal: 0.5, rough: 0.45, bump: 1 },
+  reactor: { color: 0x4a6e6c, surface: 'metal', panel: 2.5, metal: 0.7, rough: 0.5, bump: 1 },
+  rock: { color: 0x565a66, surface: 'minerock', panel: 3, metal: 0.04, rough: 0.9, bump: 1 },
+  machinery: { color: 0x5f676d, surface: 'metal', panel: 3.5, metal: 0.6, rough: 0.65, bump: 1 },
+  tunnel: { color: 0x5a626d, surface: 'metal', panel: 2, metal: 0.55, rough: 0.6, bump: 1 },
   sewer: { color: 0x3d4440, surface: 'shotcrete', panel: 3, metal: 0.02, rough: 0.7, bump: 1 },
   office: { color: 0x62667c, surface: 'plaster', panel: 4, metal: 0, rough: 0.85 },
   garage: { color: 0x66686b, surface: 'concrete', panel: 6, metal: 0.02, rough: 0.9 },
@@ -556,10 +594,7 @@ export class ArenaMaterials {
       case 'hazard': return this.get(`p-hazard${sp}`, () => arenaMaterial({
         name: 'p-hazard', color: 0xc8ff3a, surface: 'hazard', metal: 0.2, rough: 0.6, emissive: 0xc8ff3a, emissiveIntensity: 0.25, objectSpace: moving,
       }));
-      case 'crystal': return this.get(`p-crystal-${emissive ?? 0x9a6bff}`, () => new THREE.MeshStandardMaterial({
-        name: 'p-crystal', color: emissive ?? 0x9a6bff, metalness: 0.1, roughness: 0.15, emissive: emissive ?? 0x9a6bff, emissiveIntensity: 2.2,
-        flatShading: true,
-      }));
+      case 'crystal': return this.get(`p-crystal-${emissive ?? 0x9a6bff}`, () => crystalMaterial(emissive ?? 0x9a6bff));
       case 'emissive': return this.get(`p-emissive-${emissive ?? 0xffffff}`, () => glowMaterial(emissive ?? 0xffffff, 2.5, 'p-emissive'));
       case 'concrete': return this.get(`p-concrete${sp}`, () => arenaMaterial({ name: 'p-concrete', color: 0x75777a, surface: 'concrete', panel: 6, metal: 0.02, rough: 0.9, objectSpace: moving }));
       case 'plaster': return this.get(`p-plaster${sp}`, () => arenaMaterial({ name: 'p-plaster', color: 0x74787c, surface: 'plaster', metal: 0, rough: 0.85, objectSpace: moving }));

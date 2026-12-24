@@ -7,7 +7,11 @@ export function accentColor(i: number): THREE.Color {
   const h = ACCENT_HUES[((i % ACCENT_HUES.length) + ACCENT_HUES.length) % ACCENT_HUES.length]!;
   return new THREE.Color().setHSL(h / 360, 0.91, 0.5, THREE.SRGBColorSpace);
 }
-export function accentCss(i: number): string { return `#${accentColor(i).getHexString()}`; }
+/** The accent as text: the same hue, but the blues and violets lifted until they read on a dark panel. */
+export function accentText(i: number): string {
+  const hue = ACCENT_HUES[((i % ACCENT_HUES.length) + ACCENT_HUES.length) % ACCENT_HUES.length]!;
+  return `hsl(${hue} 90% ${hue >= 210 && hue <= 300 ? 77 : 66}%)`;
+}
 
 const NOISE_GLSL = /* glsl */ `
 float po_hash13(vec3 p3) { p3 = fract(p3 * .1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
@@ -47,26 +51,41 @@ vec2 po_panels(vec2 uv) {
 export interface HullUniforms {
   uDamage: { value: number };
   uTime: { value: number };
+  uPaint: { value: THREE.Color };
 }
 
 /** MeshStandardMaterial with the procedural hull detail shader (object-space triplanar, no UVs). */
-export function hullMaterial(name: string, faction: Faction, color: number, metal: number, rough: number): THREE.MeshStandardMaterial & { userData: { uniforms: HullUniforms } } {
-  const mat = new THREE.MeshStandardMaterial({ name, color, metalness: metal, roughness: rough });
-  const uniforms: HullUniforms = { uDamage: { value: 0 }, uTime: { value: 0 } };
+export function hullMaterial(name: string, faction: Faction, color: number, metal: number, rough: number, paint?: THREE.Color): THREE.MeshStandardMaterial & { userData: { uniforms: HullUniforms } } {
+  const mat = new THREE.MeshStandardMaterial({ fog: false, name, color, metalness: metal, roughness: rough });
+  const uniforms: HullUniforms = { uDamage: { value: 0 }, uTime: { value: 0 }, uPaint: { value: paint ?? new THREE.Color() } };
   mat.userData.uniforms = uniforms;
   const machine = faction === 'machine';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uDamage = uniforms.uDamage;
     shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uPaint = uniforms.uPaint;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vObjPos;\nvarying vec3 vObjNormal;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObjPos = position;\nvObjNormal = normal;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vObjPos;\nvarying vec3 vObjNormal;\nuniform float uDamage;\nuniform float uTime;\n${NOISE_GLSL}\n${PANEL_GLSL}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vObjPos;\nvarying vec3 vObjNormal;\nuniform float uDamage;\nuniform float uTime;\nuniform vec3 uPaint;\n${NOISE_GLSL}\n${PANEL_GLSL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec3 an = abs(normalize(vObjNormal));
         vec3 tw = an / (an.x + an.y + an.z);
         float detailDark = 0.0;
+        ${!paint ? '' : machine ? `
+        // the pilot's color soaks in toward the wingtips
+        float soak = smoothstep(1.1, 4.6, abs(vObjPos.x) + .35 * vObjPos.z);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uPaint * .8, soak * .62);
+        ` : `
+        // squadron paint: a swept chevron over the wings with a pinstripe ahead of it, and a dipped nose
+        float sweep = vObjPos.z - .62 * abs(vObjPos.x);
+        float sw = max(fwidth(sweep), .002);
+        float chevron = smoothstep(.35 - sw, .35 + sw, sweep) * (1. - smoothstep(1.2 - sw, 1.2 + sw, sweep));
+        chevron += smoothstep(.02 - sw, .02 + sw, sweep) * (1. - smoothstep(.14 - sw, .14 + sw, sweep));
+        float dipped = 1. - smoothstep(-3.95 - sw, -3.95 + sw, vObjPos.z);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uPaint * .82, min(1., chevron + dipped));
+        `}
         ${machine ? `
         vec3 shell = vec3(abs(vObjPos.x), vObjPos.yz);
         float vein = shell.z * 1.3 - shell.x * .87 + shell.y * .42 + .33 * po_noise(shell * 2.0);
@@ -103,7 +122,7 @@ export function hullMaterial(name: string, faction: Faction, color: number, meta
         ` : `totalEmissiveRadiance += vec3(.09,.17,.24) * fres;`}
       `);
   };
-  mat.customProgramCacheKey = () => `hull-${faction}`;
+  mat.customProgramCacheKey = () => `hull-${faction}-${paint ? 'painted' : 'plain'}`;
   return mat as THREE.MeshStandardMaterial & { userData: { uniforms: HullUniforms } };
 }
 
@@ -120,9 +139,9 @@ export interface ShipMaterials {
 export function shipMaterials(faction: Faction, accentIndex: number): ShipMaterials {
   const machine = faction === 'machine';
   const acc = accentColor(accentIndex);
-  const hull = machine ? hullMaterial('machineHull', faction, 0x6387a4, 0.76, 0.24) : hullMaterial('fleetHull', faction, 0xe7e7df, 0.44, 0.34);
+  const hull = machine ? hullMaterial('machineHull', faction, 0x6387a4, 0.76, 0.27, acc) : hullMaterial('fleetHull', faction, 0xd6d6cd, 0.3, 0.42, acc);
   const dark = machine ? hullMaterial('machineDark', faction, 0x232137, 0.68, 0.34) : hullMaterial('fleetDark', faction, 0x2a3848, 0.64, 0.37);
-  const canopy = new THREE.MeshStandardMaterial({
+  const canopy = new THREE.MeshStandardMaterial({ fog: false,
     name: 'canopy', color: 0x0b4760, metalness: 0.78, roughness: 0.12, emissive: new THREE.Color(0x0a2030), emissiveIntensity: 0.2,
   });
   canopy.onBeforeCompile = (shader) => {
@@ -133,10 +152,10 @@ export function shipMaterials(faction: Faction, accentIndex: number): ShipMateri
       totalEmissiveRadiance += vec3(.07,.45,.67) * (edge + .62 * glint);
     `);
   };
-  const accent = new THREE.MeshStandardMaterial({ name: 'accent', color: acc, metalness: 0.28, roughness: 0.29, emissive: acc, emissiveIntensity: machine ? 0.95 : 0.39 });
-  const glowC = new THREE.Color(machine ? 0xc04bff : 0x9fe8ff).multiplyScalar(6);
-  const glow = new THREE.MeshBasicMaterial({ name: machine ? 'glowMachine' : 'glowFleet', color: glowC });
-  const eye = new THREE.MeshBasicMaterial({ name: 'scannerRed', color: new THREE.Color(0xff2030).multiplyScalar(8) });
+  const accent = new THREE.MeshStandardMaterial({ fog: false, name: 'accent', color: acc, metalness: 0.28, roughness: 0.29, emissive: acc, emissiveIntensity: machine ? 0.95 : 0.39 });
+  const glowC = new THREE.Color(machine ? 0xb43dff : 0x3fb8ff).multiplyScalar(3.6);
+  const glow = new THREE.MeshBasicMaterial({ fog: false, name: machine ? 'glowMachine' : 'glowFleet', color: glowC });
+  const eye = new THREE.MeshBasicMaterial({ fog: false, name: 'scannerRed', color: new THREE.Color(0xff0a3c).multiplyScalar(3.4) });
   return { hull, dark, canopy, accent, glow, eye, all: [hull, dark, canopy, accent, glow, eye] };
 }
 

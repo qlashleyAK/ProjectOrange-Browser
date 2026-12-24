@@ -47,10 +47,10 @@ function beamMaterial(): THREE.ShaderMaterial {
 export class PowerupRenderer {
   readonly group = new THREE.Group();
   private cores = new Map<PowerupKind, THREE.Mesh>();
-  private coreMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.6, roughness: 0.15, metalness: 0.6, flatShading: true });
+  private coreMat = new THREE.MeshStandardMaterial({ fog: false, color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 2.6, roughness: 0.15, metalness: 0.6, flatShading: true });
   private shell: THREE.LineSegments;
   private rings: THREE.Mesh[] = [];
-  private ringMat = new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+  private ringMat = new THREE.MeshBasicMaterial({ fog: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide });
   private halo: THREE.Sprite;
   private beam: THREE.Mesh;
   private ghost: THREE.LineSegments;
@@ -73,7 +73,7 @@ export class PowerupRenderer {
       this.group.add(m);
     }
     this.shell = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(3.2, 1)),
-      new THREE.LineBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.55 }));
+      new THREE.LineBasicMaterial({ fog: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.55 }));
     this.group.add(this.shell);
     for (let i = 0; i < 3; i++) {
       const r = new THREE.Mesh(new THREE.TorusGeometry(3.6 + i * 0.9, 0.07, 6, 72), this.ringMat);
@@ -85,7 +85,7 @@ export class PowerupRenderer {
     this.beam = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, BEAM_H, 20, 1, true), beamMaterial());
     this.group.add(this.beam);
     this.ghost = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(2.6, 0)),
-      new THREE.LineBasicMaterial({ color: 0xcfd8e6, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.25 }));
+      new THREE.LineBasicMaterial({ fog: false, color: 0xcfd8e6, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.25 }));
     this.group.add(this.ghost);
     this.hideLive();
     this.ghost.visible = false;

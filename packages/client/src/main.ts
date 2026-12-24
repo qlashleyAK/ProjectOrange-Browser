@@ -17,7 +17,10 @@ import { WorkerTransport, WsTransport } from './net/transport';
 import { CameraRig } from './render/camera';
 import { Effects } from './render/effects';
 import { Hangar } from './render/hangar';
+import { Haze } from './render/haze';
 import { LightRig } from './render/lights';
+import { HANGAR_LOOK } from './render/looks';
+import { Orb } from './render/orb';
 import { CheckpointRenderer } from './render/checkpoints';
 import { PowerupRenderer } from './render/powerups';
 import { MissileRenderer, PickupRenderer, ProjectileRenderer } from './render/projectiles';
@@ -86,6 +89,15 @@ function randomCode(): string {
   return s.startsWith('PUB') ? randomCode() : s;
 }
 
+/** Resolves when the bundled faces are usable, or after `ms` (canvas text then falls back, once). */
+function fontsReady(ms: number): Promise<unknown> {
+  const wanted = ['600 40px "Barlow Condensed"', '700 40px "Barlow Condensed"', '40px Shrikhand'];
+  return Promise.race([
+    Promise.all(wanted.map((f) => document.fonts.load(f))).catch(() => { /* fall back to system faces */ }),
+    new Promise((done) => setTimeout(done, ms)),
+  ]);
+}
+
 // ------------------------------------------------------------------ boot
 async function boot(): Promise<void> {
   const physics = initPhysics();
@@ -94,7 +106,9 @@ async function boot(): Promise<void> {
   const hud = new Hud(hudEl);
   hud.setVisible(false);
   const menu = new Menu(hudEl);
-  const hangar = new Hangar(renderer.scene.environment);
+  const hangar = new Hangar(renderer.environment(HANGAR_LOOK));
+  const orb = new Orb();
+  renderer.overlay = orb;
   const touch = new TouchControls(hudEl, input, { menu: () => openPause(), scoreboard: (on) => { hud.showScoreboard = on; } });
   const applyControlScheme = () => document.body.classList.toggle('touch-ui', touchMode());
   applyControlScheme();
@@ -110,24 +124,19 @@ async function boot(): Promise<void> {
   };
   const regionPing = standalone ? Promise.resolve(null) : pingRegions();
 
-  await physics;
+  // the arena's painted signs use the UI face, so give it a moment to arrive
+  await Promise.all([physics, fontsReady(1500)]);
   const t0 = performance.now();
   let arena: ArenaData = arenaById(settings.arena);
   let arenaView: ArenaView = buildArena(arena);
   renderer.scene.add(arenaView.group);
   const lights = new LightRig(renderer.scene, arenaView, arena.adjacency, tunnelRoomsOf(arena));
+  const haze = new Haze(renderer.scene);
   const applyAtmosphere = (a: ArenaData) => {
     const at = a.blueprint.atmosphere;
-    if (at) {
-      renderer.scene.fog = new THREE.FogExp2(at.fog.color, at.fog.density);
-      renderer.scene.background = new THREE.Color(at.fog.color);
-      renderer.scene.environmentIntensity = 0.22;
-    } else {
-      renderer.scene.fog = null;
-      renderer.scene.background = new THREE.Color(0x020306);
-      renderer.scene.environmentIntensity = 0.32;
-    }
-    lights.setAtmosphere(at);
+    const look = renderer.setArenaLook(a.blueprint.id);
+    haze.setArena(a, look, at);
+    lights.setAtmosphere(at, look.hemi);
   };
   applyAtmosphere(arena);
   // every zone's shaders at once, in parallel, instead of a stall the first time each floor comes into view
@@ -151,6 +160,10 @@ async function boot(): Promise<void> {
   let deathPos = new THREE.Vector3();
   let wasAlive = false;
   let lastPlace: string | null = null;
+  const placeColorOf = (id: string | null): string | null => {
+    const room = id && arena.blueprint.rooms.find((r) => r.id === id);
+    return room ? `#${room.landmark.toString(16).padStart(6, '0')}` : null;
+  };
   const losCache = new Map<number, { t: number; vis: boolean }>();
   const urlRoom = new URLSearchParams(location.search).get('room')?.toUpperCase().replace(/[^A-Z0-9]/g, '') || null;
 
@@ -437,10 +450,13 @@ async function boot(): Promise<void> {
     const s = session;
 
     touch.setVisible(!!s && !menu.isOpen && touchMode());
+    orb.visible = menu.isOpen;
+    orb.place(menu.orb);
+    orb.update(dt);
     if (!s) {
-      if (menu.screen === 'main' && !menu.previewMap) {
+      if (!menu.previewMap) {
         previewArena = null;
-        hangar.update(settings.lastClass, menu.yaw, menu.pitch, nowMs / 1000);
+        hangar.update(settings.lastClass, menu.yaw, menu.pitch, nowMs / 1000, Math.min(0.7, orb.edge / innerWidth));
         renderer.render(dt, hangar);
         audio.update(dt);
         return;
@@ -471,6 +487,7 @@ async function boot(): Promise<void> {
       renderer.camera.setViewOffset(innerWidth, innerHeight, portrait ? 0 : -.18 * innerWidth, (portrait ? .31 : .09) * innerHeight, innerWidth, innerHeight);
       renderer.setHorizontalFov(portrait ? 69 : 98);
       const place = arenaView.updateVisibility(renderer.camera.position);
+      haze.update(place, dt, lights.hemi);
       lights.updateStatic(place, renderer.camera.position);
       lights.updateDynamic(effects.lightRequests, renderer.camera.position);
       arenaView.animate(nowMs / 1000);
@@ -540,6 +557,7 @@ async function boot(): Promise<void> {
     const extra: typeof effects.lightRequests = [];
     shipR.auraLights(extra);
     const placeId = arenaView.updateVisibility(camPos);
+    haze.update(placeId, dt, lights.hemi);
     lights.updateStatic(placeId, camPos);
     lights.updateDynamic(effects.lightRequests.concat(extra), camPos);
     arenaView.animate(time, src.envTick());
@@ -568,6 +586,7 @@ async function boot(): Promise<void> {
     hud.update({
       dt, time, camera: renderer.camera, local: L, localView, ships, missiles, powerup: src.powerup(), roster, match: src.match(),
       place: place?.name ?? null, placeSub: place?.kind === 'tunnel' ? 'Tunnel' : null,
+      placeColor: placeColorOf(place?.id ?? null),
       net, warning: src.warning(), assist: input.assist, firstPerson: camRig.firstPerson, joystick: input.joystick,
       losTo: (id) => {
         const c = losCache.get(id);
@@ -651,5 +670,6 @@ async function boot(): Promise<void> {
 
 boot().catch((e) => {
   console.error(e);
-  bootEl.innerHTML = `<div class="boot-title">PROJECT ORANGE</div><div class="boot-sub">Failed to start: ${String(e?.message ?? e)}</div>`;
+  bootEl.classList.add('failed');
+  bootEl.innerHTML = `<div class="boot-title">Orange</div><div class="boot-sub">Failed to start: ${String(e?.message ?? e)}</div>`;
 });

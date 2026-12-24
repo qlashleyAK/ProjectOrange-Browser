@@ -4,7 +4,8 @@ import {
   type ClassId, type GameEvent, type GameMode, type PowerupKind, type RosterEntry,
 } from '@orange/shared';
 import { settings } from '../settings';
-import { accentCss } from '../ships/materials';
+import { accentText } from '../ships/materials';
+import { Citrus } from './citrus';
 import type { LocalState, MatchView, MissileView, NetStats, PowerupView, ShipView } from '../view';
 
 const SHAPES: Record<ClassId, string> = { dart: 'tri', mule: 'square', scythe: 'diamond', brute: 'circle' };
@@ -28,6 +29,8 @@ export interface HudFrame {
   match: MatchView;
   place: string | null;
   placeSub: string | null;
+  /** the room's landmark color, as a CSS color */
+  placeColor: string | null;
   net: NetStats | null;
   warning: string | null;
   assist: boolean;
@@ -88,8 +91,14 @@ export class Hud {
   private vitals: HTMLElement;
   private shieldBar: HTMLElement;
   private hullBar: HTMLElement;
+  private hullRow: HTMLElement;
+  private boostRow: HTMLElement;
+  private boostBar: HTMLElement;
   private shieldShimmer: HTMLElement;
-  private vitalsLabel: HTMLElement;
+  private shieldNum: HTMLElement;
+  private hullNum: HTMLElement;
+  private boostArc: SVGElement;
+  private energyArc: SVGElement;
   private protectedEl: HTMLElement;
   private safeEl: HTMLElement;
   private energyBar: HTMLElement;
@@ -99,8 +108,9 @@ export class Hud {
   private dodgeTick: HTMLElement;
   private assistEl: HTMLElement;
   private weaponName: HTMLElement;
+  private secondaryName: HTMLElement;
   private power: HTMLElement;
-  private pips: HTMLElement[] = [];
+  private gauge: Citrus;
   private tierName: HTMLElement;
   private tierNext: HTMLElement;
   private threats: HTMLElement;
@@ -118,6 +128,8 @@ export class Hud {
   private cockpit: HTMLElement;
   private deathVignette: HTMLElement;
   private death: HTMLElement;
+  private respawn: Citrus;
+  private respawnFrom = 0;
   private deathTitle: HTMLElement;
   private deathSub: HTMLElement;
   private cards = new Map<ClassId, HTMLElement>();
@@ -158,9 +170,13 @@ export class Hud {
     this.reticle.innerHTML = `<svg viewBox="-40 -40 80 80">
       <path class="c" d="M-14 0 H-5 M5 0 H14 M0 -14 V-5 M0 5 V14"/>
       <circle class="c" r="1.2"/>
+      <path class="arc boost" pathLength="100" d="M-24.4 24.4 A34.5 34.5 0 0 1 -24.4 -24.4"/>
+      <path class="arc energy" pathLength="100" d="M24.4 24.4 A34.5 34.5 0 0 0 24.4 -24.4"/>
       <g class="spread"><path d="M-22 -10 L-26 -10 L-26 10 L-22 10 M22 -10 L26 -10 L26 10 L22 10"/></g>
     </svg>`;
     this.spreadEl = this.reticle.querySelector('.spread') as SVGElement;
+    this.boostArc = this.reticle.querySelector('.arc.boost') as SVGElement;
+    this.energyArc = this.reticle.querySelector('.arc.energy') as SVGElement;
     this.joyRing = el('div', 'joy-ring hidden', this.root);
     this.joyDot = el('div', 'joy-dot hidden', this.root);
     this.lead = el('div', 'lead hidden', this.markerLayer);
@@ -172,36 +188,45 @@ export class Hud {
     this.hitmark = el('div', 'hitmark', this.layer);
     this.dmgArc = el('div', 'dmg-arc', this.layer);
 
-    this.vitals = el('div', 'vitals', this.layer);
-    this.protectedEl = el('div', 'protected hidden', this.vitals, 'SPAWN PROTECTED');
+    // the dash: vitals and weapons spread like wings from the power gauge, bars draining toward it
+    const dash = el('div', 'dash', this.layer);
+    const row = (parent: HTMLElement, cls: string, label: string) => {
+      const r = el('div', `stat-row ${cls}`, parent);
+      const name = el('span', 'name', r, label);
+      const bar = el('div', 'bar', r);
+      return { r, name, bar, fill: el('i', '', bar), num: el('b', '', r) };
+    };
+    this.vitals = el('div', 'vitals', dash);
+    this.protectedEl = el('div', 'protected hidden', this.vitals, 'Spawn protected');
     this.safeEl = el('div', 'safe-zone hidden', this.vitals);
-    const sb = el('div', 'bar', this.vitals);
-    this.shieldBar = el('i', '', sb); this.shieldBar.style.background = 'var(--shield)';
-    this.shieldShimmer = el('div', 'shimmer hidden', sb);
-    const hb = el('div', 'bar', this.vitals);
-    this.hullBar = el('i', '', hb);
-    this.vitalsLabel = el('div', 'bar-label', this.vitals);
+    const shield = row(this.vitals, 'shield', 'Shield');
+    this.shieldBar = shield.fill; this.shieldNum = shield.num;
+    this.shieldShimmer = el('div', 'shimmer hidden', shield.bar);
+    const hull = row(this.vitals, 'hull', 'Hull');
+    this.hullRow = hull.r; this.hullBar = hull.fill; this.hullNum = hull.num;
+    const boost = row(this.vitals, 'boost', 'Boost');
+    this.boostRow = boost.r; this.boostBar = boost.fill;
+    this.dodgeTick = el('div', 'dodge-tick', boost.r, 'Dodge');
+    this.assistEl = el('div', 'assist', this.vitals);
 
-    this.weapons = el('div', 'weapons', this.layer);
-    this.weaponName = el('div', 'bar-label', this.weapons);
-    const eb = el('div', 'bar', this.weapons);
-    this.energyBar = el('i', '', eb); this.energyBar.style.background = 'var(--energy)'; this.energyBar.style.right = '0'; this.energyBar.style.left = 'auto';
-    this.ammoEl = el('div', 'ammo', this.weapons);
+    this.power = el('div', 'power', dash);
+    this.gauge = new Citrus(this.power);
+    this.tierName = el('div', 'tier-name', this.power);
+    this.tierNext = el('div', 'tier-next', this.power);
+
+    this.weapons = el('div', 'weapons', dash);
+    const energy = row(this.weapons, 'energy', '');
+    this.energyBar = energy.fill; this.weaponName = energy.name;
+    const ammo = el('div', 'stat-row ammo-row', this.weapons);
+    this.secondaryName = el('span', 'name', ammo);
+    this.ammoEl = el('div', 'ammo', ammo);
     const icons = el('div', 'icons', this.weapons);
-    this.repelIcon = el('div', 'icon', icons, '<div class="ring"></div>REPEL<span class="key">R</span>');
-    this.abilityIcon = el('div', 'icon', icons, '<div class="ring"></div><span class="lbl"></span><span class="key">G</span>');
-    this.dodgeTick = el('div', 'dodge-tick', this.weapons);
-    this.assistEl = el('div', 'assist', this.weapons);
+    this.abilityIcon = el('div', 'icon', icons, '<i class="fill"></i><span class="key">G</span><span class="lbl"></span>');
+    this.repelIcon = el('div', 'icon', icons, '<i class="fill"></i><span class="key">R</span><span class="lbl">Repel</span>');
 
     this.pwTimer = el('div', 'pw-timer hidden', this.layer);
     this.pwLabel = el('div', 'pw-label', this.pwTimer);
     this.pwBar = el('i', '', el('div', 'pw-bar', this.pwTimer));
-
-    this.power = el('div', 'power', this.layer);
-    const pipRow = el('div', 'pips', this.power);
-    for (let i = 0; i < MAX_POWER; i++) this.pips.push(el('i', '', pipRow));
-    this.tierName = el('div', 'tier-name', this.power);
-    this.tierNext = el('div', 'tier-next', this.power);
 
     this.threats = el('div', 'threats', this.layer);
     const match = el('div', 'match', this.layer);
@@ -217,37 +242,33 @@ export class Hud {
     this.debugEl = el('div', 'debug hidden', this.root);
 
     // death screen
-    this.death = el('div', 'overlay hidden', this.root);
-    this.death.style.background = 'transparent';
-    this.death.style.pointerEvents = 'none';
+    this.death = el('div', 'overlay death hidden', this.root);
     const dp = el('div', 'panel', this.death);
-    dp.style.background = 'rgba(8,12,18,.78)';
-    dp.style.pointerEvents = 'auto';
-    this.deathTitle = el('div', 'death-title', dp);
-    this.deathSub = el('div', 'sub', dp);
+    const head = el('div', 'death-head', dp);
+    this.respawn = new Citrus(head, 'timer-fruit');
+    const words = el('div', '', head);
+    this.deathTitle = el('div', 'death-title', words);
+    this.deathSub = el('div', 'sub', words);
     const grid = el('div', 'classes', dp);
     CLASS_LIST.forEach((c, i) => {
-      const card = el('div', 'card', grid);
+      const card = el('button', 'card', grid);
       const bar = (label: string, v: number) => `<div class="stat"><span>${label}</span><i><b style="width:${Math.round(v * 100)}%"></b></i></div>`;
-      card.innerHTML = `<h3>${i + 1}. ${c.name.toUpperCase()}</h3><div class="arch">${c.faction === 'fleet' ? 'Fleet' : 'Machine'} · ${esc(c.archetype)}</div>
+      card.innerHTML = `<kbd>${i + 1}</kbd><h3>${esc(c.name)}</h3><div class="arch">${esc(c.archetype)}</div>
         ${bar('Speed', c.stats.speed)}${bar('Agility', c.stats.agility)}${bar('Armor', c.stats.armor)}${bar('Firepower', c.stats.firepower)}
-        <div class="kit">${esc(c.primary.name)} · ${esc(c.secondary.name)} · ${esc(c.ability.name)}</div>`;
+        <div class="kit">${esc(c.primary.name)}, ${esc(c.secondary.name)}, ${esc(c.ability.name)}</div>`;
       card.addEventListener('click', () => this.pick(c.id));
       this.cards.set(c.id, card);
     });
-    this.launchHint = el('div', 'sub', dp);
-    this.launchHint.style.marginTop = '12px';
-    const launch = el('button', 'btn primary', dp, 'LAUNCH <small>Space / click</small>');
+    const foot = el('div', 'death-foot', dp);
+    this.launchHint = el('div', 'sub', foot);
+    const launch = el('button', 'btn primary', foot, 'Launch<small>Space</small>');
     launch.addEventListener('click', () => this.onLaunch());
 
-    this.scoreboard = el('div', 'overlay hidden', this.root);
-    this.scoreboard.style.background = 'rgba(2,4,8,.35)';
-    this.scoreboard.style.pointerEvents = 'none';
-    this.post = el('div', 'overlay hidden', this.root);
-    this.post.style.pointerEvents = 'none';
+    this.scoreboard = el('div', 'overlay board-overlay hidden', this.root);
+    this.post = el('div', 'overlay board-overlay hidden', this.root);
     this.post.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest('[data-invite]');
-      if (b && this.inviteLink) void copyText(this.inviteLink).then(() => this.toast('INVITE LINK COPIED', '#fff'));
+      if (b && this.inviteLink) void copyText(this.inviteLink).then(() => this.toast('Invite link copied', 'var(--pith)'));
     });
     if (settings.firstVisit) this.hintUntil = performance.now() + 25000;
   }
@@ -269,7 +290,7 @@ export class Hud {
   }
   private colorOf(roster: RosterEntry[], id: number): string {
     const r = roster.find((x) => x.id === id);
-    return r ? accentCss(r.accent) : '#aaa';
+    return r ? accentText(r.accent) : '#aaa';
   }
 
   handleEvent(e: GameEvent, f: { localId: number; roster: RosterEntry[]; camera: THREE.Camera; attackerPos?: THREE.Vector3 | null }): void {
@@ -288,7 +309,7 @@ export class Hud {
         if (e.killerId === me && e.victimId !== me) {
           this.hitmark.classList.add('kill');
           this.hitT = 0.35;
-          this.toast(`DESTROYED ${victim.toUpperCase()}`, '#fff');
+          this.toast(`Destroyed ${victim}`, 'var(--pith)');
         }
         if (e.victimId === me) {
           this.pickerOpen = false;
@@ -319,34 +340,34 @@ export class Hud {
       case 'pickupTake':
         if (e.shipId === me) {
           this.floater(`+${e.units}`, new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z), 'floater', 0.9, 4);
-          this.toast(`+${e.units} ORANGE${e.units > 1 ? 'S' : ''}`, 'var(--orange)');
+          this.toast(`+${e.units} orange${e.units > 1 ? 's' : ''}`, 'var(--flesh)');
         }
         break;
       case 'tier':
         if (e.shipId === me) {
           if (e.gained) {
             const units = [2, 4, 6, 8, 10][e.index] ?? 0;
-            this.toast(`TIER ${units} — ${e.name.toUpperCase()}`, 'var(--orange)', 2.2);
+            this.toast(`Tier ${units}: ${e.name}`, 'var(--flesh)', 2.2);
             this.flourishT = 1.2;
-          } else this.toast(`POWER LOST — ${e.name.toUpperCase()}`, '#aaa');
+          } else this.toast(`Power lost: ${e.name}`, 'var(--dim)');
         }
         break;
       case 'phase':
         if (e.phase === 'inProgress') this.showBanner(MODE_INFO[this.mode].start, MODE_INFO[this.mode].rule, 2);
         break;
       case 'wave':
-        this.showBanner(`WAVE ${e.wave}`, `${e.count} hostile${e.count === 1 ? '' : 's'} inbound`, 2);
+        this.showBanner(`Wave ${e.wave}`, `${e.count} hostile${e.count === 1 ? '' : 's'} inbound`, 2);
         break;
       case 'checkpoint':
         if (e.shipId === me) {
-          if (e.index >= e.total) this.showBanner('COURSE COMPLETE', `All ${e.total} checkpoints`, 2.6);
-          else this.toast(`CHECKPOINT ${e.index}/${e.total}`, '#5affdc', 1.4);
+          if (e.index >= e.total) this.showBanner('Course complete', `All ${e.total} checkpoints`, 2.6);
+          else this.toast(`Checkpoint ${e.index}/${e.total}`, 'var(--teal)', 1.4);
         }
         break;
-      case 'powerupSpawn': this.toast(`${POWERUPS[e.kind].name.toUpperCase()} HAS SPAWNED`, powerupCss(e.kind), 2.2); break;
+      case 'powerupSpawn': this.toast(`${POWERUPS[e.kind].name} has spawned`, powerupCss(e.kind), 2.2); break;
       case 'powerupTake': {
         const def = POWERUPS[e.kind];
-        if (e.shipId === me) { this.showBanner(def.name.toUpperCase(), def.blurb, 2.4); this.flourishT = 1.2; }
+        if (e.shipId === me) { this.showBanner(def.name, def.blurb, 2.4); this.flourishT = 1.2; }
         else {
           const div = el('div', '', this.killfeed);
           div.innerHTML = `<b style="color:${this.colorOf(f.roster, e.shipId)}">${esc(this.nameOf(f.roster, e.shipId))}</b> <span style="color:var(--dim)">took</span> <b style="color:${powerupCss(e.kind)}">${esc(def.name)}</b>`;
@@ -356,7 +377,7 @@ export class Hud {
         break;
       }
       case 'powerupEnd':
-        if (e.shipId === me && e.reason === 'expire') this.toast(`${POWERUPS[e.kind].name.toUpperCase()} WORE OFF`, '#aaa', 2);
+        if (e.shipId === me && e.reason === 'expire') this.toast(`${POWERUPS[e.kind].name} wore off`, 'var(--dim)', 2);
         break;
       default: break;
     }
@@ -442,7 +463,7 @@ export class Hud {
       const los = f.losTo(s.id);
       if (!los && !s.shimmer) continue;
       const scr = this.project(p, cam);
-      const color = accentCss(s.accent);
+      const color = accentText(s.accent);
       if (scr.on) {
         const m = this.markers[mi] ?? (this.markers[mi] = el('div', 'marker', this.markerLayer));
         mi++;
@@ -538,7 +559,7 @@ export class Hud {
     this.score.textContent = !myRow ? '' : modeScoreLine(m, myRow, f.roster, leader);
     if (m.phase === 'warmup') {
       const n = Math.ceil(m.timeLeft);
-      if (n !== this.lastCountdown && n > 0) { this.lastCountdown = n; this.showBanner(`WARMUP ${n}…`, 'Weapons safe', 1.05); this.onCountdown(n); }
+      if (n !== this.lastCountdown && n > 0) { this.lastCountdown = n; this.showBanner(`Warmup ${n}`, 'Weapons safe', 1.05); this.onCountdown(n); }
     } else this.lastCountdown = -1;
     if (m.phase !== this.lastPhase) {
       if (m.phase === 'inProgress') this.matchPointShown = false;
@@ -546,7 +567,7 @@ export class Hud {
     }
     if (m.phase === 'inProgress' && leader && leader.kills === KILLS_TO_WIN - 1 && !this.matchPointShown) {
       this.matchPointShown = true;
-      this.showBanner('MATCH POINT', `${leader.name} needs one more`, 2.2);
+      this.showBanner('Match point', `${leader.name} needs one more`, 2.2);
       this.say(`Announcer: Match point — ${leader.name}`, 2.2);
     }
     this.bannerT -= f.dt;
@@ -554,14 +575,19 @@ export class Hud {
     this.subtitleT -= f.dt;
     if (this.subtitleT <= 0) this.subtitle.classList.add('hidden');
 
-    this.location.innerHTML = f.place ? `${esc(f.place)}${f.placeSub ? `<small>${esc(f.placeSub)}</small>` : ''}` : '';
+    const placeKey = `${f.place}|${f.placeSub}|${f.placeColor}`;
+    if (this.location.dataset.k !== placeKey) {
+      this.location.dataset.k = placeKey;
+      this.location.innerHTML = f.place ? `${esc(f.place)}${f.placeSub ? `<small>${esc(f.placeSub)}</small>` : ''}` : '';
+      this.location.style.setProperty('--place', f.placeColor ?? 'transparent');
+    }
     const net = f.net;
-    const nw = f.warning ?? (net && (net.ping > 150 || net.loss > 0.02) ? `NETWORK: ${Math.round(net.ping)} ms${net.loss > 0.02 ? ` · ${Math.round(net.loss * 100)}% loss` : ''}` : null);
+    const nw = f.warning ?? (net && (net.ping > 150 || net.loss > 0.02) ? `Network ${Math.round(net.ping)} ms${net.loss > 0.02 ? ` · ${Math.round(net.loss * 100)}% loss` : ''}` : null);
     this.netwarn.classList.toggle('hidden', !nw);
     if (nw) this.netwarn.textContent = nw;
     const showHint = performance.now() < this.hintUntil && alive;
     this.hint.classList.toggle('hidden', !showHint || !!nw);
-    if (showHint) this.hint.textContent = 'Change ship: pick 1–4 on the respawn screen · Esc for controls';
+    if (showHint) this.hint.textContent = 'Change ship with 1–4 on the respawn screen. Esc for controls';
 
     this.updateDeath(f);
     this.updateScoreboard(f);
@@ -578,7 +604,7 @@ export class Hud {
     const lv = f.localView;
     const d = lv ? p.distanceTo(new THREE.Vector3(lv.pos.x, lv.pos.y, lv.pos.z)) : p.distanceTo(f.camera.position);
     const scr = this.project(p, f.camera);
-    const color = live ? powerupCss(live.kind) : '#cfd8e6';
+    const color = live ? powerupCss(live.kind) : 'var(--dim)';
     if (scr.on) {
       this.pwArrow.classList.add('hidden');
       this.pwMarker.classList.remove('hidden');
@@ -588,7 +614,7 @@ export class Hud {
       const key = live ? `${live.kind}|${Math.round(d / 10)}` : `n|${Math.ceil(next!.in)}|${Math.round(d / 10)}`;
       if (this.pwMarker.dataset.key !== key) {
         this.pwMarker.dataset.key = key;
-        this.pwMarker.innerHTML = `<div class="gem"></div><div>${live ? POWERUPS[live.kind].short : `POWERUP ${Math.ceil(next!.in)}s`}</div><small>${Math.round(d)}m</small>`;
+        this.pwMarker.innerHTML = `<div class="gem"></div><div>${live ? POWERUPS[live.kind].short : `Powerup in ${Math.ceil(next!.in)}s`}</div><small>${Math.round(d)}m</small>`;
       }
     } else {
       this.pwMarker.classList.add('hidden');
@@ -621,7 +647,7 @@ export class Hud {
       const key = `${me.checkpoint}|${Math.round(d / 10)}`;
       if (this.cpMarker.dataset.key !== key) {
         this.cpMarker.dataset.key = key;
-        this.cpMarker.innerHTML = `<div class="gem"></div><div>CHECKPOINT ${me.checkpoint + 1}/${course.length}</div><small>${Math.round(d)}m</small>`;
+        this.cpMarker.innerHTML = `<div class="gem"></div><div>Checkpoint ${me.checkpoint + 1}/${course.length}</div><small>${Math.round(d)}m</small>`;
       }
     } else {
       this.cpMarker.classList.add('hidden');
@@ -644,7 +670,7 @@ export class Hud {
       this.pwTimer.style.color = c;
       this.pwBar.style.background = c;
       this.pwBar.style.width = `${Math.min(1, L.powerupLeft / POWERUP_DURATION_S) * 100}%`;
-      const label = `${POWERUPS[pk].name.toUpperCase()} · ${Math.ceil(L.powerupLeft)}s`;
+      const label = `${POWERUPS[pk].name} ${Math.ceil(L.powerupLeft)}s`;
       if (this.pwLabel.textContent !== label) this.pwLabel.textContent = label;
       this.pwTimer.classList.toggle('ending', L.powerupLeft < 5);
     }
@@ -653,18 +679,36 @@ export class Hud {
     if (L.inSafeZone) {
       this.safeEl.classList.toggle('depleted', !L.safe);
       this.safeEl.textContent = L.safe
-        ? `SAFE ZONE · WEAPONS OFFLINE · ${Math.ceil(L.safeCharge)}s`
-        : 'SAFE ZONE DEPLETED — LEAVE TO RECHARGE';
+        ? `Safe zone, weapons offline: ${Math.ceil(L.safeCharge)}s`
+        : 'Safe zone depleted. Leave to recharge';
     }
-    this.shieldBar.style.width = `${(L.maxShield > 0 ? L.shield / L.maxShield : 0) * 100}%`;
+    const pct = (v: number) => `${(Math.max(0, Math.min(1, v)) * 100).toFixed(1)}%`;
+    const text = (e: HTMLElement, v: string) => { if (e.textContent !== v) e.textContent = v; };
+    this.shieldBar.style.width = pct(L.maxShield > 0 ? L.shield / L.maxShield : 0);
     this.shieldShimmer.classList.toggle('hidden', !(L.shield < L.maxShield && L.alive && !L.cloaked));
     const hf = L.hull / def.hull;
-    this.hullBar.style.width = `${hf * 100}%`;
-    this.hullBar.style.background = hf < 0.25 ? 'var(--hull-low)' : 'var(--hull)';
-    this.vitalsLabel.innerHTML = `<span>SHIELD ${Math.ceil(L.shield)}</span><span>HULL ${Math.ceil(L.hull)}</span>`;
+    this.hullBar.style.width = pct(hf);
+    this.hullRow.classList.toggle('low', hf < 0.25);
+    text(this.shieldNum, String(Math.ceil(L.shield)));
+    text(this.hullNum, String(Math.ceil(L.hull)));
+    this.boostBar.style.width = pct(L.boostMeter);
+    this.boostRow.classList.toggle('locked', L.boostLocked);
+    this.dodgeTick.classList.toggle('ready', L.dodgeCooldown <= 0 && L.boostMeter >= 0.2);
+    text(this.assistEl, f.assist ? 'Flight assist on (X)' : 'Flight assist off (X)');
+    this.assistEl.classList.toggle('off', !f.assist);
 
-    this.weaponName.innerHTML = `<span>${esc(L.secondary.name)}</span><span>${esc(L.primary.name)}</span>`;
-    this.energyBar.style.width = `${(L.energy / def.energyMax) * 100}%`;
+    text(this.weaponName, L.primary.name);
+    text(this.secondaryName, L.secondary.name);
+    const energy = L.energy / def.energyMax;
+    this.energyBar.style.width = pct(energy);
+    // the reticle repeats boost and energy as arcs, faint while there's nothing to say
+    this.boostArc.style.strokeDasharray = `${(L.boostMeter * 100).toFixed(1)} 200`;
+    this.energyArc.style.strokeDasharray = `${(energy * 100).toFixed(1)} 200`;
+    this.boostArc.classList.toggle('busy', L.boostMeter < 0.98);
+    this.boostArc.classList.toggle('spent', L.boostLocked || L.boostMeter < 0.2);
+    this.energyArc.classList.toggle('busy', energy < 0.98);
+    this.energyArc.classList.toggle('spent', energy < 0.2);
+
     const maxAmmo = Math.max(def.secondary.ammo + L.tier.bonusAmmo, L.ammo);
     const ammoKey = `${L.ammo}/${maxAmmo}`;
     if (this.ammoEl.dataset.k !== ammoKey) {
@@ -674,30 +718,22 @@ export class Hud {
     const ab = def.ability;
     const cdMax = ab.cooldown * L.tier.abilityCooldown;
     const abFrac = L.abilityActive > 0 ? L.abilityActive / ab.duration : 1 - Math.min(1, L.abilityCooldown / Math.max(0.01, cdMax));
-    const abRing = this.abilityIcon.querySelector('.ring') as HTMLElement;
-    abRing.style.background = `conic-gradient(${L.abilityActive > 0 ? '#a080ff' : 'var(--teal)'} ${abFrac * 360}deg, transparent 0)`;
-    abRing.style.mask = abRing.style.webkitMask = 'radial-gradient(circle, transparent 60%, #000 62%)';
-    (this.abilityIcon.querySelector('.lbl') as HTMLElement).textContent = ab.name.split(' ').pop()!.toUpperCase();
+    (this.abilityIcon.querySelector('.fill') as HTMLElement).style.width = pct(abFrac);
+    text(this.abilityIcon.querySelector('.lbl') as HTMLElement, ab.name);
     this.abilityIcon.classList.toggle('ready', L.abilityCooldown <= 0 && L.abilityActive <= 0);
     this.abilityIcon.classList.toggle('active', L.abilityActive > 0);
     const repelOk = L.tier.repel;
-    const rRing = this.repelIcon.querySelector('.ring') as HTMLElement;
-    const rFrac = repelOk ? 1 - Math.min(1, L.repelCooldown / 12) : 0;
-    rRing.style.background = `conic-gradient(var(--teal) ${rFrac * 360}deg, transparent 0)`;
-    rRing.style.mask = rRing.style.webkitMask = 'radial-gradient(circle, transparent 60%, #000 62%)';
+    (this.repelIcon.querySelector('.fill') as HTMLElement).style.width = pct(repelOk ? 1 - Math.min(1, L.repelCooldown / 12) : 0);
+    const repelAt = def.tiers.find((t) => t.repel)?.units;
+    text(this.repelIcon.querySelector('.lbl') as HTMLElement, repelOk || !repelAt ? 'Repel' : `Repel at ${repelAt}`);
     this.repelIcon.classList.toggle('locked', !repelOk);
     this.repelIcon.classList.toggle('ready', repelOk && L.repelCooldown <= 0);
-    this.dodgeTick.classList.toggle('ready', L.dodgeCooldown <= 0 && L.boostMeter >= 0.2);
-    this.assistEl.textContent = `${f.assist ? 'ASSIST ON' : 'ASSIST OFF'} (X)  ·  BOOST ${Math.round(L.boostMeter * 100)}%${L.boostLocked ? ' (recharging)' : ''}`;
 
-    const tierUnits = new Set(def.tiers.map((t) => t.units));
-    this.pips.forEach((p, i) => {
-      p.classList.toggle('on', i < L.power);
-      p.classList.toggle('tier', tierUnits.has(i + 1));
-    });
-    this.tierName.textContent = L.tier.index >= 0 ? L.tier.name.toUpperCase() : 'UNPOWERED';
+    this.gauge.setTiers(def.tiers.map((t) => t.units));
+    this.gauge.set(L.power);
+    text(this.tierName, L.tier.index >= 0 ? L.tier.name : 'No power yet');
     const nxt = nextTierUnits(def, L.power);
-    this.tierNext.textContent = nxt ? `next tier at ${nxt}` : 'MAX POWER';
+    text(this.tierNext, nxt ? `${def.tiers.find((t) => t.units === nxt)?.name ?? 'Next tier'} at ${nxt}` : 'Max power');
     if (L.tier.index > this.lastTier && this.lastTier >= -1 && L.alive) this.flourishT = Math.max(this.flourishT, 0.01);
     this.lastTier = L.tier.index;
     this.flourishT = Math.max(0, this.flourishT - f.dt);
@@ -721,8 +757,8 @@ export class Hud {
           dir = ` <span style="display:inline-block;transform:rotate(${a}rad)">▲</span> ${Math.round(bestD)}m`;
         }
       }
-      html += `<div class="warn">MISSILE${dir}</div>`;
-    } else if (L.alive && L.lockWarn > 0) html += '<div class="warn locking">LOCKING</div>';
+      html += `<div class="warn">Missile${dir}</div>`;
+    } else if (L.alive && L.lockWarn > 0) html += '<div class="warn locking">Being locked</div>';
     if (this.threats.innerHTML !== html) this.threats.innerHTML = html;
   }
 
@@ -730,21 +766,26 @@ export class Hud {
     const L = f.local;
     const show = !!L && !L.alive && f.match.phase !== 'postMatch';
     this.death.classList.toggle('hidden', !show);
-    if (!show || !L) return;
+    if (!show || !L) { this.respawnFrom = 0; return; }
     const killer = L.killerId >= 0 && L.killerId !== L.shipId ? f.roster.find((r) => r.id === L.killerId) : null;
-    this.deathTitle.textContent = killer ? `DESTROYED BY ${killer.name.toUpperCase()}` : 'DESTROYED';
-    if (f.match.mode === 'survival' && f.match.phase === 'inProgress') {
+    this.deathTitle.textContent = killer ? `Destroyed by ${killer.name}` : 'Destroyed';
+    const survival = f.match.mode === 'survival' && f.match.phase === 'inProgress';
+    // the fruit fills back up, a segment at a time, until you're out
+    this.respawnFrom = Math.max(this.respawnFrom, L.respawnIn);
+    this.respawn.root.classList.toggle('hidden', survival);
+    this.respawn.set(this.respawnFrom > 0 ? Math.round(MAX_POWER * (1 - L.respawnIn / this.respawnFrom)) : MAX_POWER, L.respawnIn > 0 ? String(Math.ceil(L.respawnIn)) : '');
+    if (survival) {
       // no respawns in survival: the run is over for this pilot until the last one falls
-      this.deathTitle.textContent = killer ? `OUT — ${killer.name.toUpperCase()} GOT YOU` : 'OUT';
-      this.deathSub.textContent = `No respawns in Survival — you reached wave ${f.match.wave}. The run ends when the last pilot falls.`;
+      this.deathTitle.textContent = killer ? `Out! ${killer.name} got you` : 'Out!';
+      this.deathSub.textContent = `You reached wave ${f.match.wave}. Survival has no respawns, so the run ends when the last pilot falls.`;
       for (const [id, card] of this.cards) card.classList.toggle('sel', id === this.selectedClass);
       this.launchHint.textContent = 'Pick your ship for the next run (1–4).';
       return;
     }
-    const wait = L.respawnIn > 0 ? `Respawn in ${L.respawnIn.toFixed(1)} s` : this.pickerOpen ? 'Ready' : 'Launching…';
-    this.deathSub.textContent = `${wait}${this.pickerOpen ? `  ·  spawn held (${Math.ceil(L.holdLeft)} s)` : ''}`;
+    const wait = L.respawnIn > 0 ? `Back in ${L.respawnIn.toFixed(1)} s` : this.pickerOpen ? 'Ready when you are' : 'Launching…';
+    this.deathSub.textContent = `${wait}${this.pickerOpen ? `, holding your spawn for ${Math.ceil(L.holdLeft)} s` : ''}`;
     for (const [id, card] of this.cards) card.classList.toggle('sel', id === this.selectedClass);
-    this.launchHint.textContent = this.pickerOpen ? 'Press Space or click Launch when ready.' : 'Press 1–4 to change ship (holds your spawn up to 15 s).';
+    this.launchHint.textContent = this.pickerOpen ? 'Press Space or Launch to go.' : 'Pick a ship with 1–4 to change. That holds your spawn for up to 15 s.';
   }
 
   private updateScoreboard(f: HudFrame): void {
@@ -754,8 +795,8 @@ export class Hud {
     const me = f.local?.shipId;
     const daily = isDaily(f.match.mode);
     const rows = sortRows(f.roster, f.match.mode);
-    const html = `<div class="panel scoreboard"><h2>${daily ? MODE_INFO[f.match.mode].start : 'SCOREBOARD'}</h2><table><tr><th>Pilot</th><th>Ship</th>${daily ? '<th>Score</th>' : ''}<th>K</th><th>D</th><th>A</th><th>Power</th><th>Ping</th></tr>
-      ${rows.map((r) => `<tr class="${r.id === me ? 'me' : ''}"><td style="color:${accentCss(r.accent)}">${esc(r.name)} ${r.isBot ? '<span class="bot">[BOT]</span>' : ''}${r.connected ? '' : ' <span class="bot">(reconnecting)</span>'}</td>
+    const html = `<div class="panel scoreboard"><h2>${daily ? MODE_INFO[f.match.mode].start : 'Scoreboard'}</h2><table><tr><th>Pilot</th><th>Ship</th>${daily ? '<th>Score</th>' : ''}<th>K</th><th>D</th><th>A</th><th>Power</th><th>Ping</th></tr>
+      ${rows.map((r) => `<tr class="${r.id === me ? 'me' : ''}"><td style="color:${accentText(r.accent)}">${esc(r.name)} ${r.isBot ? '<span class="bot">bot</span>' : ''}${r.connected ? '' : ' <span class="bot">(reconnecting)</span>'}</td>
         <td>${CLASSES[r.classId].name}</td>${daily ? `<td>${r.score}</td>` : ''}<td>${r.kills}</td><td>${r.deaths}</td><td>${r.assists}</td><td class="orange">${r.power}</td><td>${r.isBot ? '—' : f.online ? r.ping : '—'}</td></tr>`).join('')}
       </table></div>`;
     if (this.scoreboard.dataset.h !== html) { this.scoreboard.dataset.h = html; this.scoreboard.innerHTML = html; }
@@ -770,27 +811,27 @@ export class Hud {
     const rows = sortRows(f.roster, f.match.mode);
     const winner = rows.find((r) => r.id === f.match.winnerId) ?? rows[0];
     const mine = rows.find((r) => r.id === me);
-    const p = (r: RosterEntry | undefined, cls: string) => r ? `<div class="${cls}"><div style="color:${accentCss(r.accent)};font-weight:800">${esc(r.name)}</div><div>${daily ? `${r.score} pts` : `${r.kills} kills`}</div></div>` : '';
+    const p = (r: RosterEntry | undefined, cls: string) => r ? `<div class="${cls}"><div style="color:${accentText(r.accent)};">${esc(r.name)}</div><div>${daily ? `${r.score} pts` : `${r.kills} kills`}</div></div>` : '';
     const acc = mine && mine.shotsFired > 0 ? Math.round((mine.shotsHit / mine.shotsFired) * 100) : 0;
-    const html = `<div class="panel postmatch"><h1>${winner ? `${esc(winner.name.toUpperCase())} WINS` : 'MATCH OVER'}</h1>
+    const html = `<div class="panel postmatch"><h1>${winner ? `${esc(winner.name)} wins` : 'Match over'}</h1>
       <div class="sub">Next match${f.match.nextArena ? ` on <b>${esc(arenaInfo(f.match.nextArena).name)}</b>` : ''} in ${Math.ceil(f.match.timeLeft)} s</div>
       <div class="podium">${p(rows[1], 'p2')}${p(rows[0], 'p1')}${p(rows[2], 'p3')}</div>
       ${mine && daily ? `<div class="sub daily-result">Your ${MODE_INFO[f.match.mode].name} score: <b>${mine.score}</b>${f.match.mode === 'survival' ? ` · wave ${f.match.wave}` : ''}${f.match.mode === 'mine-run' ? ` · ${mine.checkpoint}/${f.match.course.length} checkpoints` : ''} — on today's daily leaderboard</div>` : ''}
       ${mine ? `<div class="sub">You: ${mine.kills} K · ${mine.deaths} D · ${mine.assists} A · ${mine.damage} damage · ${acc}% accuracy · ${mine.oranges} oranges · peak power ${mine.peakPower}</div>` : ''}
       <table><tr><th>#</th><th>Pilot</th><th>Ship</th><th>K</th><th>D</th><th>A</th><th>Damage</th></tr>
-      ${rows.map((r, i) => `<tr class="${r.id === me ? 'me' : ''}"><td>${i + 1}</td><td style="color:${accentCss(r.accent)}">${esc(r.name)} ${r.isBot ? '<span class="bot">[BOT]</span>' : ''}</td><td>${CLASSES[r.classId].name}</td><td>${r.kills}</td><td>${r.deaths}</td><td>${r.assists}</td><td>${r.damage}</td></tr>`).join('')}
-      </table>${this.inviteLink ? '<button class="btn" data-invite style="margin-top:14px">COPY INVITE LINK</button>' : ''}</div>`;
+      ${rows.map((r, i) => `<tr class="${r.id === me ? 'me' : ''}"><td>${i + 1}</td><td style="color:${accentText(r.accent)}">${esc(r.name)} ${r.isBot ? '<span class="bot">bot</span>' : ''}</td><td>${CLASSES[r.classId].name}</td><td>${r.kills}</td><td>${r.deaths}</td><td>${r.assists}</td><td>${r.damage}</td></tr>`).join('')}
+      </table>${this.inviteLink ? '<button class="btn" data-invite>Copy invite link</button>' : ''}</div>`;
     if (this.post.dataset.h !== html) { this.post.dataset.h = html; this.post.innerHTML = html; }
   }
 }
 
 /** How each mode introduces itself and what the HUD calls it. */
 const MODE_INFO: Record<GameMode, { name: string; start: string; rule: string }> = {
-  ffa: { name: 'FFA', start: 'FIGHT!', rule: `First to ${KILLS_TO_WIN} kills` },
-  'score-attack': { name: 'Score Attack', start: 'SCORE ATTACK', rule: 'Kills 100 · assists 25 · oranges 10 — highest score in 5 minutes' },
-  survival: { name: 'Survival', start: 'SURVIVAL', rule: 'Outlast the waves — no respawns' },
-  'mine-run': { name: 'Mine Run', start: 'MINE RUN', rule: 'Fly the checkpoints in order — weapons offline' },
-  'ranked-duel': { name: 'Ranked duel', start: 'DUEL!', rule: `Ranked 1v1 · first to ${KILLS_TO_WIN} kills` },
+  ffa: { name: 'FFA', start: 'Fight!', rule: `First to ${KILLS_TO_WIN} kills` },
+  'score-attack': { name: 'Score Attack', start: 'Score Attack', rule: 'Kills 100, assists 25, oranges 10. Highest score in 5 minutes' },
+  survival: { name: 'Survival', start: 'Survival', rule: 'Outlast the waves, no respawns' },
+  'mine-run': { name: 'Mine Run', start: 'Mine Run', rule: 'Fly the checkpoints in order, weapons offline' },
+  'ranked-duel': { name: 'Ranked duel', start: 'Duel!', rule: `Ranked 1v1 · first to ${KILLS_TO_WIN} kills` },
 };
 
 /** Daily challenge modes rank on mode score; FFA and ranked duels rank on kills. */

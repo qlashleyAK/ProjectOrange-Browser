@@ -1,7 +1,9 @@
 import { arenaInfo, ARENAS, BUILD_VERSION, CLASS_LIST, CLASSES, todayChallenge, type ClassId } from '@orange/shared';
 import { copyText } from '../hud/hud';
 import type { LeaderboardWindow, PilotProfile, ServerApi } from '../net/api';
+import type { OrbPlace } from '../render/orb';
 import { resetSettings, saveSettings, settings, touchMode, type Settings } from '../settings';
+import { menuLayout, type ScreenSize } from './layout';
 
 export interface MainMenuActions {
   offline: boolean;
@@ -46,6 +48,9 @@ const TOUCH_HELP: [string, string][] = [
   ['DODGE', 'Toward the stick'], ['ABILITY / REPEL', 'Tap'], ['☰ / ≡', 'Menu / scoreboard'],
 ];
 
+/** the wordmark's leaf, growing from the top of the O */
+const LEAF = '<svg class="leaf" viewBox="0 0 60 34" aria-hidden="true"><path d="M3 31C5 13 24 1 57 3 55 22 32 35 9 30L4 34Z"/><path class="vein" d="M7 30C18 19 32 11 49 7"/></svg>';
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTMLElement, html?: string): HTMLElementTagNameMap[K] {
@@ -56,8 +61,8 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTM
   return e;
 }
 
-function button(parent: HTMLElement, label: string, sub: string, onClick: () => void, primary = false): HTMLButtonElement {
-  const b = h('button', primary ? 'btn primary' : 'btn', parent, `${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}`);
+function button(parent: HTMLElement, label: string, sub: string, onClick: () => void, primary = false, cls = ''): HTMLButtonElement {
+  const b = h('button', `btn${primary ? ' primary' : ''}${cls ? ` ${cls}` : ''}`, parent, `${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}`);
   b.addEventListener('click', onClick);
   return b;
 }
@@ -76,12 +81,15 @@ export class Menu {
   isOpen = false;
   /** which screen is showing ('main', 'pause', 'settings', ...; null when hidden) — read by the repro harness probe */
   screen: string | null = null;
+  private size: ScreenSize = 'main';
+  /** where the orange behind this screen sits, in CSS pixels */
+  orb: OrbPlace;
 
   constructor(container: HTMLElement) {
-    this.root = h('div', 'overlay hidden', container);
-    this.root.style.zIndex = '20';
-    this.panel = h('div', 'panel interactive', this.root);
-    this.panel.style.minWidth = 'min(420px, calc(100vw - 16px))';
+    this.root = h('div', 'menu hidden', container);
+    this.panel = h('div', 'menu-panel interactive', this.root);
+    this.orb = this.layout();
+    addEventListener('resize', () => { this.orb = this.layout(); });
     // keyboard-first: ↑/↓ walk the buttons and fields of the open screen, Enter/Space activate (native)
     document.addEventListener('keydown', (e) => {
       if (!this.isOpen || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
@@ -96,18 +104,33 @@ export class Menu {
     });
   }
 
-  private open(screen: string): HTMLDivElement {
+  /** Fit the text column inside the orange for the current screen and window. */
+  private layout(): OrbPlace {
+    const { orb, pad, column, top } = menuLayout(this.size, innerWidth, innerHeight);
+    const set = (name: string, px: number) => this.root.style.setProperty(name, `${px.toFixed(1)}px`);
+    set('--orb-x', orb.x); set('--orb-y', orb.y); set('--orb-r', orb.r);
+    set('--pad', pad); set('--column', column); set('--top', top);
+    return orb;
+  }
+
+  /** Clear the panel and start a screen; returns the column that sits on the orange. */
+  private open(screen: string, size: ScreenSize = 'main'): HTMLDivElement {
+    // re-rendering the same screen (a settings tab, the ping arriving) shouldn't replay its entrance
+    this.root.classList.toggle('enter', this.screen !== screen);
     this.screen = screen;
-    this.root.classList.toggle('launch', screen === 'main');
+    this.size = size;
+    this.orb = this.layout();
+    this.root.dataset.size = size;
     this.isOpen = true;
     this.root.classList.remove('hidden');
+    document.body.classList.add('menu-open');
     this.panel.innerHTML = '';
     // focus the screen's main action once it's built, so Enter does the obvious thing
     queueMicrotask(() => {
       if (this.screen !== screen) return;
       (this.panel.querySelector<HTMLElement>('.btn.primary') ?? this.panel.querySelector<HTMLElement>('.btn'))?.focus({ preventScroll: true });
     });
-    return this.panel;
+    return h('div', 'column', this.panel);
   }
 
   /** Update the presence line in place (no re-render: keeps focus and typed text). */
@@ -117,17 +140,17 @@ export class Menu {
     if (el) { el.textContent = text ?? ''; el.classList.toggle('hidden', !text); }
   }
 
-  hide(): void { this.isOpen = false; this.screen = null; this.root.classList.add('hidden'); this.back = null; }
+  hide(): void { this.isOpen = false; this.screen = null; this.root.classList.add('hidden'); document.body.classList.remove('menu-open'); this.back = null; }
 
   /** Esc inside a sub-screen returns to the previous screen; returns false if there is none. */
   goBack(): boolean { if (!this.back) return false; const b = this.back; this.back = null; b(); return true; }
 
   showMain(a: MainMenuActions, roomFromUrl: string | null): void {
     if (!CLASS_LIST.some((c) => c.id === settings.lastClass)) settings.lastClass = 'dart';
-    const layout = this.open('main');
-    const p = h('div', 'flight-menu', layout);
+    const p = this.open('main');
+    p.classList.add('front');
     this.back = null;
-    h('h1', '', p, '<span>Project</span> <strong>Orange</strong>');
+    h('h1', '', p, `<span>Project</span> <strong>${LEAF}Orange</strong>`);
     const pres = h('div', 'presence', p, esc(this.presenceText ?? ''));
     pres.classList.toggle('hidden', !this.presenceText);
     const fields = h('div', 'fields', p);
@@ -155,11 +178,11 @@ export class Menu {
       if (roomFromUrl) button(list, `Join room ${roomFromUrl}`, 'Private match from your invite link', () => { commit(); a.joinPrivate(roomFromUrl); }, true);
       button(list, 'Quick Match', this.regionText || 'Join the fullest public match', () => { commit(); a.quickPlay(); }, !roomFromUrl);
       const today = todayChallenge();
-      button(list, 'Daily challenge', `${DAILY_MODES[today.mode]} — ${DAILY_BLURB[today.mode]} · same seed for everyone today`, () => { commit(); a.daily(); });
-      button(list, 'Ranked', '1v1 duels · rank ladder · season 1', () => { commit(); this.showRanked(a, toMain); });
+      button(list, 'Daily challenge', `${DAILY_MODES[today.mode]}: ${DAILY_BLURB[today.mode]}`, () => { commit(); a.daily(); });
+      button(list, 'Ranked', '1v1 duels on a rank ladder, season 1', () => { commit(); this.showRanked(a, toMain); });
     }
-    button(list, 'Practice vs bots', `${map.name} · offline · ${settings.botSkill} bots`, () => { commit(); a.practice(); }, offline);
-    if (!offline) button(list, 'Private match', `Starts on ${map.name} · create a room or join by code`, () => { commit(); this.showPrivate(a, toMain); });
+    button(list, 'Practice vs bots', `${map.name}, offline, ${settings.botSkill} bots`, () => { commit(); a.practice(); }, offline);
+    if (!offline) button(list, 'Private match', 'Create a room or join by code', () => { commit(); this.showPrivate(a, toMain); });
     const more = h('div', 'btn-row', p);
     if (offline) {
       button(more, 'Flight controls', '', () => { commit(); this.showControls(toMain); });
@@ -168,8 +191,9 @@ export class Menu {
       button(more, 'Profile', '', () => { commit(); this.showProfile(a, toMain); });
     }
     button(more, 'Settings', '', () => { commit(); this.showSettings(toMain); });
-    h('div', 'build-id', p, `Build ${BUILD_VERSION}`).title = __BUILD_TIME__;
-    const stage = h('div', 'stage', layout);
+    // 4012 is the produce code for a large navel orange
+    h('div', 'sticker', this.panel, `<span>Project Orange</span><b>#4012</b><span class="build-id">Build ${esc(BUILD_VERSION)}</span>`).title = __BUILD_TIME__;
+    const stage = h('div', 'stage', this.panel);
     const tabs = h('div', 'stage-tabs', stage);
     const hangar = h('button', '', tabs, 'Hangar');
     const scout = h('button', '', tabs, 'Arena preview');
@@ -191,7 +215,7 @@ export class Menu {
     info.setAttribute('aria-live', 'polite');
     const roster = h('div', 'ship-list', readout);
     const choices = CLASS_LIST.map((c) => {
-      const b = h('button', '', roster, `<span>0${c.index + 1}</span>${esc(c.name)}`);
+      const b = h('button', '', roster, esc(c.name));
       b.onclick = () => {
         if (settings.lastClass !== c.id) {
           settings.lastClass = c.id; saveSettings();
@@ -209,10 +233,11 @@ export class Menu {
       const c = CLASSES[settings.lastClass];
       for (const cls of CLASS_LIST) choices[cls.index]!.setAttribute('aria-pressed', String(cls === c));
       info.innerHTML = preview
-        ? `<div><small>Arena</small><b>${esc(map.name)}</b></div><p>${esc(map.blurb)}</p>`
-        : `<div><small>${esc(c.faction)} &nbsp; / &nbsp; ${esc(c.archetype)}</small><b>${esc(c.name)}</b></div>
+        ? `<b>${esc(map.name)}</b><p>${esc(map.blurb)}</p>`
+        : `<b>${esc(c.name)}</b><p>${esc(c.archetype)}</p>
            <div class="specs"><span>Speed<strong>${c.maxSpeed.fwd} <i>m/s</i></strong></span>
-           <span>Hull<strong>${c.hull}</strong></span><span>Shield<strong>${c.shield}</strong></span></div>`;
+           <span>Hull<strong>${c.hull}</strong></span><span>Shield<strong>${c.shield}</strong></span></div>
+           <p class="kit">${esc(c.primary.name)}, ${esc(c.secondary.name)}, ${esc(c.ability.name)}</p>`;
     };
     hangar.onclick = () => display(false);
     scout.onclick = () => display(true);
@@ -234,27 +259,27 @@ export class Menu {
   showPrivate(a: MainMenuActions, back: () => void): void {
     const p = this.open('private');
     this.back = back;
-    h('h2', '', p, 'PRIVATE MATCH');
+    h('h2', '', p, 'Private match');
     h('div', 'sub', p, 'Friends join with the code or the invite link. Bots fill empty slots until they arrive.');
-    button(p, 'Create private room', `Starts on ${arenaInfo(settings.arena).name} · get a code and an invite link`, a.createPrivate, true);
+    button(p, 'Create private room', `Starts on ${arenaInfo(settings.arena).name}, with a code and an invite link`, a.createPrivate, true);
     const jr = h('div', 'row', p);
     const code = h('input', '', jr) as HTMLInputElement;
     code.type = 'text'; code.placeholder = 'Room code'; code.maxLength = 12;
-    code.style.textTransform = 'uppercase';
+    code.className = 'code';
     const jb = h('button', 'btn', jr, 'Join');
-    jb.style.width = 'auto'; jb.style.margin = '0';
+    jb.classList.add('small');
     const join = () => { const c = code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (c) a.joinPrivate(c); };
     jb.addEventListener('click', join);
     code.addEventListener('keydown', (e) => { if (e.key === 'Enter') join(); });
-    button(p, 'Back', '', back);
+    button(p, 'Back', '', back, false, 'back');
   }
 
   showRanked(a: MainMenuActions, back: () => void): void {
-    const p = this.open('ranked');
+    const p = this.open('ranked', 'wide');
     this.back = back;
-    h('h2', '', p, 'RANKED');
-    h('div', 'sub', p, 'One on one, first to 12 kills. A rating ladder with seasons — the season\'s #1 holds the CAG title.');
-    h('div', 'ranks', p, RANKS.map((r) => `<span>${esc(r)}</span>`).join('<i>›</i>'));
+    h('h2', '', p, 'Ranked');
+    h('div', 'sub', p, 'One on one, first to 12 kills. The top pilot each season holds the CAG title.');
+    h('div', 'ranks', p, RANKS.map((r) => `<span>${esc(r)}</span>`).join(''));
 
     const api = a.api();
     const status = h('div', 'sub', p, '');
@@ -282,14 +307,14 @@ export class Menu {
       } catch {
         if (alive()) status.innerHTML = 'Queue unavailable — the duel service is offline. Try again shortly.';
       }
-      if (alive()) { pollNote.textContent = 'The queue times out after 2 idle minutes; leave and rejoin to re-enter.'; timer = setTimeout(poll, 2500); }
+      if (alive()) { pollNote.textContent = 'The queue times out after 2 idle minutes. Leave and rejoin to search again.'; timer = setTimeout(poll, 2500); }
     };
 
-    const findBtn = button(p, 'Find a duel', 'Join the queue · matched by rating when a pilot is waiting', () => {
+    const findBtn = button(p, 'Find a duel', 'Matched by rating when a pilot is waiting', () => {
       if (searching || !api) return;
       searching = true;
       findBtn.disabled = true;
-      findBtn.textContent = 'SEARCHING…';
+      findBtn.textContent = 'Searching…';
       cancelBtn.classList.remove('hidden');
       status.textContent = 'Joining the queue…';
       void poll();
@@ -310,19 +335,19 @@ export class Menu {
         if (!alive()) return;
         board.innerHTML = rows.length
           ? rows.map((r, i) => `<div class="lb-row${r.handle === (settings.name || 'Pilot') ? ' me' : ''}"><span class="lb-rank">${i + 1}</span><span class="lb-name">${esc(r.handle)}</span><span class="lb-rank-name">${esc(r.rank)}</span><span class="lb-num">${r.elo}</span><span class="lb-num">${r.wins}/${r.duels}</span></div>`).join('')
-          : '<div class="sub">No duels fought yet — the first CAG in history is still up for grabs.</div>';
+          : '<div class="sub">No duels fought yet. The first CAG in history is still up for grabs.</div>';
       }).catch(() => { if (alive()) board.innerHTML = '<div class="sub">The ladder is offline.</div>'; });
     } else {
       board.innerHTML = '<div class="sub">Ranked needs the game server. Practice vs bots works offline.</div>';
     }
 
-    button(p, 'Back', '', () => { cancelled = true; stopPolling(); void api?.rankedLeave(settings.token).catch(() => {}); back(); }, true);
+    button(p, 'Back', '', () => { cancelled = true; stopPolling(); void api?.rankedLeave(settings.token).catch(() => {}); back(); }, false, 'back');
   }
 
   showLeaderboards(a: MainMenuActions, back: () => void, win: BoardTab = 'week'): void {
-    const p = this.open('leaderboards');
+    const p = this.open('leaderboards', 'wide');
     this.back = back;
-    h('h2', '', p, 'LEADERBOARDS');
+    h('h2', '', p, 'Leaderboards');
     const tabs = h('div', 'tabs', p);
     const names: [BoardTab, string][] = [['daily', 'Daily'], ['day', 'Today'], ['week', 'This week'], ['alltime', 'All time']];
     for (const [id, label] of names) {
@@ -331,7 +356,7 @@ export class Menu {
     }
     const body = h('div', 'board', p, '<div class="sub">Loading…</div>');
     const daily = h('div', 'sub daily', p, '');
-    button(p, 'Back', '', back, true);
+    button(p, 'Back', '', back, false, 'back');
     const api = a.api();
     if (!api) { body.innerHTML = '<div class="sub">Leaderboards need the game server. Practice vs bots works offline.</div>'; return; }
     const screen = this.screen;
@@ -359,13 +384,13 @@ export class Menu {
   }
 
   showProfile(a: MainMenuActions, back: () => void): void {
-    const p = this.open('profile');
+    const p = this.open('profile', 'wide');
     this.back = back;
-    h('h2', '', p, 'PROFILE');
+    h('h2', '', p, 'Profile');
     this.nameRow(p);
     const body = h('div', 'profile', p, '<div class="sub">Loading…</div>');
-    h('div', 'sub', p, 'No account: your pilot lives in this browser. Clearing site data starts a new one.').style.fontSize = '12px';
-    button(p, 'Back', '', back, true);
+    h('div', 'sub', p, 'No account: your pilot lives in this browser. Clearing site data starts a new one.');
+    button(p, 'Back', '', back, false, 'back');
     const api = a.api();
     if (!settings.token) { body.innerHTML = '<div class="sub">Fly one online match and your stats start here.</div>'; return; }
     if (!api) { body.innerHTML = '<div class="sub">Your stats live on the game server, which isn\'t reachable right now.</div>'; return; }
@@ -379,7 +404,7 @@ export class Menu {
   showPause(a: PauseActions): void {
     const p = this.open('pause');
     this.back = null;
-    h('h2', '', p, a.online ? 'MENU' : 'PAUSED');
+    h('h2', '', p, a.online ? 'Menu' : 'Paused');
     if (a.online) h('div', 'sub', p, 'The match keeps running while this menu is open.');
     button(p, 'Resume', 'Click to recapture the mouse', a.resume, true);
     if (a.inviteLink) {
@@ -393,49 +418,52 @@ export class Menu {
   }
 
   showControls(back: () => void): void {
-    const p = this.open('controls');
+    const p = this.open('controls', 'wide');
     this.back = back;
-    h('h2', '', p, 'CONTROLS');
+    h('h2', '', p, 'Controls');
     if (touchMode()) {
       h('div', 'keys', p).innerHTML = TOUCH_HELP.map(([a, b]) => `<div><b>${esc(a)}</b>${esc(b)}</div>`).join('');
-      h('div', 'sub', p, 'Keyboard + mouse and gamepads work too — switch in Settings → Controls.').style.marginTop = '12px';
-      button(p, 'Back', '', back);
+      h('div', 'sub', p, 'Keyboard + mouse and gamepads work too — switch in Settings → Controls.');
+      button(p, 'Back', '', back, false, 'back');
       return;
     }
     const k = h('div', 'keys', p);
     k.innerHTML = KEYS.map(([a, b]) => `<div><b>${esc(a)}</b>${esc(b)}</div>`).join('');
-    h('div', 'sub', p, 'Gamepad: standard mapping — sticks fly, triggers fire, bumpers climb/dive, A + stick dodges.').style.marginTop = '12px';
-    button(p, 'Back', '', back);
+    h('div', 'sub', p, 'Gamepad: standard mapping — sticks fly, triggers fire, bumpers climb/dive, A + stick dodges.');
+    button(p, 'Back', '', back, false, 'back');
   }
 
   showMessage(title: string, sub: string, actions: { label: string; fn: () => void }[] = []): void {
     const p = this.open(`message:${title}`);
     this.back = null;
-    h('h2', 'connecting', p, esc(title));
+    h('h2', '', p, esc(title));
     if (sub) h('div', 'sub', p, esc(sub));
     actions.forEach((x, i) => button(p, x.label, '', x.fn, i === 0));
   }
 
   showSettings(back: () => void, tab: 'controls' | 'video' | 'audio' | 'access' | 'game' = 'controls'): void {
-    const p = this.open('settings');
+    const p = this.open('settings', 'wide');
     this.back = back;
-    h('h2', '', p, 'SETTINGS');
+    h('h2', '', p, 'Settings');
     const tabs = h('div', 'tabs', p);
     const names: [typeof tab, string][] = [['controls', 'Controls'], ['video', 'Video'], ['audio', 'Audio'], ['access', 'Accessibility'], ['game', 'Gameplay']];
     for (const [id, label] of names) {
       const b = h('button', id === tab ? 'on' : '', tabs, label);
       b.addEventListener('click', () => this.showSettings(back, id));
     }
-    const body = h('div', '', p);
+    const body = h('div', 'options', p);
     const range = (label: string, key: keyof Settings, min: number, max: number, step: number, fmt = (v: number) => v.toFixed(2)) => {
       const row = h('div', 'row', body);
       h('label', '', row, esc(label));
       const inp = h('input', '', row) as HTMLInputElement;
       inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step);
       inp.value = String(settings[key]);
-      const out = h('span', '', row, fmt(settings[key] as number));
-      out.style.minWidth = '44px'; out.style.textAlign = 'right';
+      inp.setAttribute('aria-label', label);
+      const out = h('output', '', row, fmt(settings[key] as number));
+      const fill = () => inp.style.setProperty('--fill', `${(100 * (Number(inp.value) - min)) / (max - min)}%`);
+      fill();
       inp.addEventListener('input', () => {
+        fill();
         (settings as unknown as Record<string, unknown>)[key] = Number(inp.value);
         out.textContent = fmt(Number(inp.value));
         saveSettings();
@@ -444,8 +472,9 @@ export class Menu {
     const check = (label: string, key: keyof Settings) => {
       const row = h('div', 'row', body);
       const lab = h('label', '', row, esc(label));
-      lab.style.cursor = 'pointer';
+      lab.className = 'toggle';
       const inp = h('input', '', row) as HTMLInputElement;
+      inp.setAttribute('aria-label', label);
       inp.type = 'checkbox'; inp.checked = settings[key] as boolean;
       inp.addEventListener('change', () => { (settings as unknown as Record<string, unknown>)[key] = inp.checked; saveSettings(); });
       lab.addEventListener('click', () => inp.click());
@@ -454,6 +483,7 @@ export class Menu {
       const row = h('div', 'row', body);
       h('label', '', row, esc(label));
       const sel = h('select', '', row) as HTMLSelectElement;
+      sel.setAttribute('aria-label', label);
       for (const [v, l] of opts) { const o = h('option', '', sel, esc(l)) as HTMLOptionElement; o.value = v; }
       sel.value = String(settings[key]);
       sel.addEventListener('change', () => { (settings as unknown as Record<string, unknown>)[key] = sel.value; saveSettings(); });
@@ -495,11 +525,9 @@ export class Menu {
         select('Practice bot skill', 'botSkill', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']]);
         break;
     }
-    const row = h('div', 'row', p);
-    const reset = h('button', 'btn', row, 'Reset to defaults');
-    reset.addEventListener('click', () => { resetSettings(); this.showSettings(back, tab); });
-    const done = h('button', 'btn primary', row, 'Back');
-    done.addEventListener('click', back);
+    const foot = h('div', 'btn-row foot', p);
+    button(foot, 'Back', '', back, false, 'back');
+    button(foot, 'Reset to defaults', '', () => { resetSettings(); this.showSettings(back, tab); }, false, 'back');
   }
 }
 

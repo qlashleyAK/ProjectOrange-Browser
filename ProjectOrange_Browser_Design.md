@@ -613,20 +613,20 @@ The builder returns a `THREE.Group` with named anchor nodes:
 ### 7.2 Materials (shared, per faction)
 
 All materials are `MeshStandardMaterial` with a procedural hull shader
-(7.7) and an environment map from `PMREMGenerator` + `RoomEnvironment`, so
+(7.7) and an environment map from `PMREMGenerator` + the look dome (14.2), so
 metal reflects.
 
 | Name | Base color | Metal | Rough | Emissive |
 |---|---|---:|---:|---|
-| `fleetHull` | `#D9DCE0` off-white | 0.30 | 0.55 | — |
-| `fleetDark` | `#3A3F46` | 0.60 | 0.45 | — |
+| `fleetHull` | `#D6D6CD` pith white, painted (7.7) | 0.30 | 0.42 | — |
+| `fleetDark` | `#2A3848` | 0.64 | 0.37 | — |
 | `canopy` | `#0B1A24` | 0.90 | 0.08 | `#0A2030` × 0.2 |
-| `machineHull` | `#4A4F57` gunmetal chrome | 0.95 | 0.28 | — |
-| `machineDark` | `#1C1F24` | 0.80 | 0.50 | — |
+| `machineHull` | `#6387A4` blued chrome, painted (7.7) | 0.76 | 0.27 | — |
+| `machineDark` | `#232137` | 0.68 | 0.34 | — |
 | `accent` | player color | 0.30 | 0.40 | player color × 0.6 (glow lines only) |
-| `glowFleet` | — | — | — | `#9FE8FF` × 6 (engines) |
-| `glowMachine` | — | — | — | `#C04BFF` × 6 (engines) |
-| `scannerRed` | — | — | — | `#FF2030` × 8 (animated eye) |
+| `glowFleet` | — | — | — | `#3FB8FF` × 3.6 (engines) |
+| `glowMachine` | — | — | — | `#B43DFF` × 3.6 (engines) |
+| `scannerRed` | — | — | — | `#FF0A3C` × 3.4 (animated eye; pinker than it looks, so its bloom stays clear of orange) |
 
 **Player accent palette:** 10 saturated colors spaced around the hue wheel,
 **skipping 10°–50°** (the reserved orange). Use the accent on hull stripes,
@@ -757,6 +757,9 @@ projection so no UVs are needed.
 - **Machine:** flowing ridges, e.g. `sin(z·4 + noise(x, y)·2)` banding,
   plus pitting noise in roughness. Add a slow, subtle iridescent sheen via a
   fresnel tint (blue-violet, never orange).
+- **Paint:** the player color, in object space. Fleet hulls get a swept chevron
+  with a pinstripe and a dipped nose; on machine hulls the color soaks in toward
+  the wingtips.
 - **Damage state:** below 50% hull, scorch decals (darkened noise blotches);
   below 25%, sparks and smoke trails from the hull (cosmetic).
 
@@ -1251,6 +1254,16 @@ An abandoned asteroid mining complex, deep inside rock. The materials are
 light, landmark colors, and oranges pop. Each room has a **landmark color**
 for orientation (Section 15). The warm orange hue belongs to oranges alone.
 
+The game's identity is **citrus**. In the menus the orange is the planet the
+ship hangs next to, with ink and pith-white type on its peel; in the HUD power is
+a cut orange that fills segment by segment. In the world, orange still means one
+thing: power on offer, or power just gained.
+
+Each arena has a **look** (`client/render/looks.ts`): its reflections, ambient
+light, air and grade. The air and the ambient light lean toward the current
+room's landmark color (`haze.ts`), so a room is recognizable from color alone.
+Ships, projectiles, pickups and effects ignore the fog, so nobody hides in it.
+
 Weapon colors stay away from the reserved orange hue:
 
 | Weapon | Color |
@@ -1265,9 +1278,13 @@ Weapon colors stay away from the reserved orange hue:
 ### 14.2 Renderer
 
 - **Renderer:** `WebGLRenderer({ antialias: false, powerPreference: 'high-performance' })`,
-  then post: SSAO (High only, half resolution), bloom, ACES tonemapping, a light
-  grade (+saturation, +contrast, vignette; hue untouched), SMAA. sRGB output.
-- **Environment:** `RoomEnvironment` through PMREM for metal reflections.
+  then post: SSAO (High only, half resolution), bloom, one grade pass
+  (`grade.ts`: exposure, highlight compression, saturation, contrast, split tone,
+  vignette), SMAA with dithering. sRGB output. The grade works on brightness and
+  leaves hue alone; per-channel curves such as ACES bend a bright orange to yellow
+  or red.
+- **Environment:** a small procedural dome per arena look, through PMREM, for metal
+  reflections.
 - **Static lighting:**
   - per room, 1–2 point/spot lights in the landmark color plus a dim
     hemisphere light;
@@ -1308,7 +1325,7 @@ ranges 0–1.
 | Event | Visual | Size / duration | Channel |
 |---|---|---|---|
 | Muzzle flash | weapon-color flash sprite + light | r 0.6 → 1.2 m, 0.06 s | cosmetic (own: always) |
-| Bolt / pellet | stretched additive quad (tracer) along velocity + soft glow | length ∝ speed × 0.03 s | tell |
+| Bolt / pellet | camera-facing streak along velocity: white-hot thread in a weapon-color sheath, never thinner than ~2 px on screen | length ∝ speed × 0.03 s | tell |
 | Projectile impact (world) | sparks (12) + flash + scorch decal (fades 8 s) | r 0.4 → 2.0 m, 0.15 s | cosmetic |
 | Shield hit | translucent hex-pattern bubble flash at the ship's bounding radius, brightest at the impact point | 0.25 s, intensity 0.5 + c | tell |
 | Hull hit | hot sparks + debris flecks + brief smoke puff | 0.3 s | tell |
@@ -1322,8 +1339,8 @@ ranges 0–1.
 | Sensor Sweep | blue wavefront sphere expanding to 300 m (only the Mule sees the full sweep; others see a local ring when it passes) | 0.8 s | tell |
 | Thrusters | additive cone plumes at engine anchors, length ∝ forward thrust, +60% when boosting; RCS puffs on strafe | continuous | cosmetic |
 | Orange idle | emissive orange core + soft halo + gentle particles | — | tell |
-| Orange collected | orange burst + "+N" floating text, rising chime | 0.35 s | tell |
-| Tier gained | big orange ring around your ship + HUD flourish + fanfare | 0.6 s | tell |
+| Orange collected | orange flash, juice drops and a small orange slice opening up + "+N" floating text, rising chime | 0.35 s | tell |
+| Tier gained | big orange slice opening around the ship (never on a cloaked one) + HUD flourish + fanfare | 0.6 s | tell |
 | Low hull | sparks + smoke trail from the hull | while < 25% | tell |
 
 Tell floors: minimum visible intensity, ≥ 0.12 s duration. **Reduce
@@ -1769,7 +1786,8 @@ In priority order:
    - class-ability icon with a cooldown ring;
    - Repel icon (locked/ready/cooldown);
    - dodge cooldown tick.
-4. **Power:** 10 pips (filled = orange hue), the tier name, "next tier at N",
+4. **Power** (bottom center): a cut orange with 10 segments that fill with
+   flesh, leaves at the tier thresholds, the tier name, "next tier at N",
    and a flourish on tier-up.
 5. **Threats:** "LOCKING" and "MISSILE" warnings with direction; edge arrows
    for off-screen enemies that are visible to you; a damage-direction arc

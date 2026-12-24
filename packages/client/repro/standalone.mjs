@@ -9,7 +9,8 @@ const { output } = await build({
   root, configFile: false, mode: 'standalone', base: './',
   define: { __BUILD_TIME__: JSON.stringify(new Date().toISOString()) },
   worker: { format: 'es' },
-  build: { write: false, target: 'es2022', rollupOptions: { input: resolve(root, 'src/main.ts'), output: { codeSplitting: false } } },
+  // fonts are the only asset files; inline them so the page stays a single file
+  build: { write: false, target: 'es2022', assetsInlineLimit: () => true, rollupOptions: { input: resolve(root, 'src/main.ts'), output: { codeSplitting: false } } },
 });
 const entry = output.find((part) => part.type === 'chunk' && part.isEntry);
 if (!entry || entry.imports.length || entry.dynamicImports.length) throw new Error('Standalone build must fit in one script');
