@@ -11,16 +11,19 @@
  *   exit 1  REPRODUCED     — an expectation failed, a waitFor timed out, or the page threw
  *   exit 2  harness error  — bad scenario, server didn't start, browser didn't launch
  *
+ * With `"xr": true` the browser wears an emulated Meta Quest 3, so the cockpit (src/vr) can be flown the same way.
+ *
  * Writes transcript.md (paste-ready for an issue), probe.jsonl (game state once a second and after every
  * step), console.log and screenshots to the out dir. Game state comes from `window.orange.probe()`
  * (packages/client/src/main.ts); `until` / `that` expressions are JS over that snapshot, named `p`.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chromium, devices, type Browser, type Page } from 'playwright-core';
+import { chromium, devices, type Browser, type BrowserContext, type Page } from 'playwright-core';
 
 export type Step =
   /** click a visible button whose label starts with `text` (menu, pause, HUD) */
@@ -49,7 +52,18 @@ export type Step =
    * fingers down together for `ms`, each sliding by (dx, dy) over the first half, then lifted — e.g. stick + FIRE.
    * `at` is a CSS selector (element centre) or viewport [x, y]. Needs a touch `device`.
    */
-  | { do: 'touch'; points: { at: string | [number, number]; dx?: number; dy?: number }[]; ms: number };
+  | { do: 'touch'; points: { at: string | [number, number]; dx?: number; dy?: number }[]; ms: number }
+  // the rest need `xr`
+  /** point a Touch controller at the control on the menu in the headset whose label (or id) starts with `text`, and pull its trigger */
+  | { do: 'laser'; text: string; hand?: Hand }
+  /** hold thumbsticks and buttons of the Touch controllers for `ms`, then let go */
+  | { do: 'pads'; left?: Pad; right?: Pad; ms: number }
+  /** turn the pilot's head to this many degrees left and up, and move it to `at`, meters right, up and back from where it began */
+  | { do: 'head'; yaw?: number; pitch?: number; at?: [number, number, number] };
+
+export type Hand = 'left' | 'right';
+/** `stick`: [right, down], -1..1 each, as the browser reports it */
+export interface Pad { stick?: [number, number]; press?: ('trigger' | 'grip' | 'stick' | 'lower' | 'upper')[] }
 
 export interface Scenario {
   name: string;
@@ -61,6 +75,8 @@ export interface Scenario {
   viewport?: [number, number];
   /** Playwright device to emulate (touch, mobile UA, its viewport), e.g. "Pixel 7 landscape", "iPhone 15 landscape" */
   device?: string;
+  /** wear a headset: an emulated Meta Quest 3 with its two controllers. The page shows what the left eye sees. */
+  xr?: boolean;
   /** regexes for console errors that are known noise for this scenario */
   allowConsoleErrors?: string[];
   steps: Step[];
@@ -104,7 +120,8 @@ function parseArgs(argv: string[]): Args {
   return a;
 }
 
-const STEP_KINDS = new Set(['click', 'waitFor', 'hold', 'press', 'look', 'fire', 'focus', 'wait', 'screenshot', 'expect', 'mark', 'noErrors', 'touch']);
+const XR_STEPS = new Set(['laser', 'pads', 'head']);
+const STEP_KINDS = new Set(['click', 'waitFor', 'hold', 'press', 'look', 'fire', 'focus', 'wait', 'screenshot', 'expect', 'mark', 'noErrors', 'touch', ...XR_STEPS]);
 
 export function validateScenario(s: unknown): Scenario {
   const sc = s as Scenario;
@@ -113,6 +130,7 @@ export function validateScenario(s: unknown): Scenario {
   if (!Array.isArray(sc.steps) || !sc.steps.length) throw new Error('scenario.steps must be a non-empty array');
   sc.steps.forEach((st, i) => {
     if (!st || !STEP_KINDS.has((st as { do: string }).do)) throw new Error(`step ${i + 1}: unknown "do" ${JSON.stringify((st as { do?: unknown })?.do)} (expected ${[...STEP_KINDS].join(' | ')})`);
+    if (XR_STEPS.has(st.do) && !sc.xr) throw new Error(`step ${i + 1}: "${st.do}" needs a headset: set "xr": true`);
   });
   return sc;
 }
@@ -195,6 +213,53 @@ async function evalOverProbe(page: Page, expr: string, marks: Record<string, unk
   return page.evaluate(code) as Promise<{ value: boolean; error?: string }>;
 }
 
+// ------------------------------------------------------------------ headset
+/** What the emulator calls the buttons of each controller. */
+const BUTTONS = {
+  left: { trigger: 'trigger', grip: 'squeeze', stick: 'thumbstick', lower: 'x-button', upper: 'y-button' },
+  right: { trigger: 'trigger', grip: 'squeeze', stick: 'thumbstick', lower: 'a-button', upper: 'b-button' },
+} as const;
+
+/** Meta's WebXR emulator (IWER), set up as a Quest 3 before the page's own scripts look for one. */
+async function wearHeadset(ctx: BrowserContext): Promise<void> {
+  await ctx.addInitScript({ path: createRequire(import.meta.url).resolve('iwer/build/iwer.min.js') });
+  await ctx.addInitScript(`
+    window.quest = new IWER.XRDevice(IWER.metaQuest3, { ipd: 0.063, fovy: 96 * Math.PI / 180, stereoEnabled: false });
+    window.quest.installRuntime({ forceInstall: true });`);
+}
+
+/** Let the headset draw this many frames: software GL takes its time, and input only counts once a frame has seen it. */
+const frames = (page: Page, n: number) => page.evaluate(`new Promise((done) => {
+  let n = ${n};
+  const session = window.quest.activeSession, next = () => (session && n-- > 0 ? session.requestAnimationFrame(next) : done());
+  // there may be no next frame: this one can be where the pilot leaves VR
+  session?.addEventListener('end', () => done());
+  next();
+})`);
+
+async function setPad(page: Page, hand: Hand, pad: Pad | null): Promise<void> {
+  const [x, y] = pad?.stick ?? [0, 0], down = new Set<string>(pad?.press ?? []);
+  await page.evaluate(`(() => {
+    const c = window.quest.controllers.${hand};
+    c.updateAxes('thumbstick', ${x}, ${y});
+    for (const [id, on] of ${JSON.stringify(Object.entries(BUTTONS[hand]).map(([name, id]) => [id, down.has(name)]))}) c.updateButtonValue(id, on ? 1 : 0);
+  })()`);
+}
+
+/** Aim a controller, held about where a hand would be, at a control. Returns false while there is no such control. */
+const aim = (page: Page, hand: Hand, text: string) => page.evaluate(`(() => {
+  const to = window.orange.vr.mode.find(${JSON.stringify(text)});
+  if (!to) return false;
+  const from = { x: ${hand === 'left' ? -0.2 : 0.2}, y: -0.32, z: -0.32 }, d = [to.x - from.x, to.y - from.y, to.z - from.z], l = Math.hypot(d[0], d[1], d[2]);
+  // the turn that takes straight ahead (-z) to d
+  const q = [d[1] / l, -d[0] / l, 0, 1 - d[2] / l], n = Math.hypot(q[0], q[1], q[3]), c = window.quest.controllers.${hand};
+  // the emulator counts from the floor, the game from where the head was when it started
+  c.position.set(from.x, from.y + ${EYE_HEIGHT}, from.z);
+  c.quaternion.set(q[0] / n, q[1] / n, 0, q[3] / n);
+  return true;
+})()`) as Promise<boolean>;
+const EYE_HEIGHT = 1.6;
+
 async function main(): Promise<number> {
   let args: Args;
   let scenario: Scenario;
@@ -243,6 +308,7 @@ async function main(): Promise<number> {
     const [w, h] = device ? [device.viewport.width, device.viewport.height] : scenario.viewport ?? [1280, 720];
     const ctx = await browser.newContext(device ? { ...device } : { viewport: { width: w, height: h } });
     const settings = { ...DEFAULT_SETTINGS, ...(scenario.settings ?? {}) };
+    if (scenario.xr) await wearHeadset(ctx);
     await ctx.addInitScript((s) => { try { localStorage.setItem('orange.settings.v1', s); } catch { /* ignore */ } }, JSON.stringify(settings));
     const page = await ctx.newPage();
     // software GL on a shared runner makes every round-trip slow; give actions room rather than flaking
@@ -276,7 +342,7 @@ async function main(): Promise<number> {
     lines.push(
       `- **Target:** ${args.url ? origin : 'local server (built client, in-memory DB)'} — server build ${ping.version}`,
       `- **Client build:** ${String(first?.version ?? '?')} (${String(first?.buildTime ?? '?')})`,
-      `- **Browser:** headless Chromium ${browser.version()} · ${gl} · ${w}×${h}${scenario.device ? ` · emulating ${scenario.device}` : ''}`,
+      `- **Browser:** headless Chromium ${browser.version()} · ${gl} · ${w}×${h}${scenario.device ? ` · emulating ${scenario.device}` : ''}${scenario.xr ? ' · in an emulated Quest 3' : ''}`,
       `- **Scenario:** \`${args.scenario}\``,
       '', '| # | step | result | state after |', '|---|---|---|---|',
     );
@@ -400,6 +466,34 @@ async function main(): Promise<number> {
             await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
             await cdp.detach();
             res.note = `${st.points.length} finger(s) for ${st.ms} ms`;
+            break;
+          }
+          case 'laser': {
+            const hand = st.hand ?? 'right', until = Date.now() + 10_000;
+            let found = await aim(page, hand, st.text);
+            while (!found && Date.now() < until) { await page.waitForTimeout(200); found = await aim(page, hand, st.text); }
+            if (!found) { res = { ok: false, note: `nothing starting "${st.text}" to point at within 10s` }; break; }
+            await frames(page, 3);
+            await setPad(page, hand, { press: ['trigger'] });
+            await frames(page, 3);
+            await setPad(page, hand, null);
+            await frames(page, 3);
+            res.note = `"${st.text}" with the ${hand} hand`;
+            break;
+          }
+          case 'pads':
+            for (const hand of ['left', 'right'] as const) await setPad(page, hand, st[hand] ?? null);
+            await page.waitForTimeout(st.ms);
+            await frames(page, 3);
+            for (const hand of ['left', 'right'] as const) await setPad(page, hand, null);
+            await frames(page, 2);
+            res.note = `${(['left', 'right'] as const).filter((h) => st[h]).map((h) => `${h}: ${[st[h]!.stick ? `stick ${st[h]!.stick!.join(', ')}` : '', ...st[h]!.press ?? []].filter(Boolean).join(' + ')}`).join('; ')} for ${st.ms} ms`;
+            break;
+          case 'head': {
+            const { yaw = 0, pitch = 0, at: [x, y, z] = [0, 0, 0] } = st, a = (yaw * Math.PI) / 360, b = (pitch * Math.PI) / 360;
+            await page.evaluate(`window.quest.position.set(${x}, ${y + EYE_HEIGHT}, ${z}); window.quest.quaternion.set(${Math.cos(a) * Math.sin(b)}, ${Math.sin(a) * Math.cos(b)}, ${-Math.sin(a) * Math.sin(b)}, ${Math.cos(a) * Math.cos(b)});`);
+            await frames(page, 3);
+            res.note = `${yaw}° left, ${pitch}° up${st.at ? `, at (${st.at.join(', ')})` : ''}`;
             break;
           }
           case 'noErrors': {

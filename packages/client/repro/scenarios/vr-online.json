@@ -1,0 +1,164 @@
+{
+  "name": "Headset: every way online, from the cockpit",
+  "description": "An invite link, a public match and the daily challenge, all started from the menu in the headset, against the real server. The match has to keep running while the menu is open. Not in CI: vr-smoke covers the cockpit itself.",
+  "xr": true,
+  "viewport": [560, 600],
+  "query": "?room=VRTEST",
+  "settings": {
+    "arena": "hollowdeep",
+    "lastClass": "mule"
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "until": "p.menu === 'main' && p.vr.ready",
+      "timeoutMs": 90000
+    },
+    {
+      "do": "click",
+      "text": "Enter VR"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.vr.presenting && p.vr.screen === 'main'",
+      "timeoutMs": 60000
+    },
+    {
+      "do": "laser",
+      "text": "Join room VRTEST"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.online && p.alive === true && p.vr.screen === null",
+      "timeoutMs": 120000
+    },
+    {
+      "do": "expect",
+      "that": "p.mode === 'private' && p.classId === 'mule'",
+      "label": "in the room from the link"
+    },
+    {
+      "do": "pads",
+      "left": {
+        "press": [
+          "stick"
+        ]
+      },
+      "right": {
+        "press": [
+          "stick"
+        ]
+      },
+      "ms": 900
+    },
+    {
+      "do": "waitFor",
+      "until": "p.vr.screen === 'pause' && p.phase === 'inProgress'",
+      "timeoutMs": 60000
+    },
+    {
+      "do": "mark",
+      "as": "opened"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.timeLeft < m.opened.timeLeft - 1",
+      "timeoutMs": 20000
+    },
+    {
+      "do": "screenshot",
+      "name": "the-match-goes-on"
+    },
+    {
+      "do": "laser",
+      "text": "Leave match"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.mode === 'menu' && p.vr.screen === 'main'",
+      "timeoutMs": 10000
+    },
+    {
+      "do": "laser",
+      "text": "Quick Match"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.online && p.alive === true && p.vr.screen === null",
+      "timeoutMs": 120000
+    },
+    {
+      "do": "expect",
+      "that": "p.mode === 'quick'",
+      "label": "in a public match"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.phase === 'inProgress'",
+      "timeoutMs": 60000
+    },
+    {
+      "do": "mark",
+      "as": "start"
+    },
+    {
+      "do": "pads",
+      "left": {
+        "stick": [
+          0,
+          -1
+        ]
+      },
+      "right": {
+        "press": [
+          "trigger"
+        ]
+      },
+      "ms": 3000
+    },
+    {
+      "do": "expect",
+      "that": "dist(p.pos, m.start.pos) > 3",
+      "label": "the server moves the ship"
+    },
+    {
+      "do": "pads",
+      "left": {
+        "press": [
+          "stick"
+        ]
+      },
+      "right": {
+        "press": [
+          "stick"
+        ]
+      },
+      "ms": 900
+    },
+    {
+      "do": "laser",
+      "text": "Leave match"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.mode === 'menu' && p.vr.screen === 'main'",
+      "timeoutMs": 10000
+    },
+    {
+      "do": "laser",
+      "text": "Daily challenge"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.online && p.alive === true && p.vr.screen === null && p.gameMode !== 'ffa'",
+      "timeoutMs": 120000
+    },
+    {
+      "do": "screenshot",
+      "name": "daily"
+    },
+    {
+      "do": "noErrors"
+    }
+  ]
+}
