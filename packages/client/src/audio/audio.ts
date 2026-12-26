@@ -156,7 +156,14 @@ export class AudioEngine {
     }
     src.start();
     this.voices.push({ src, end: now + b.duration / (o.rate ?? 1), prio });
-    if (o.bus !== 'ui' && (o.gain ?? 1) > 0.5) this.duck = Math.min(1, this.duck + 0.08);
+    // Distant battles shouldn't pump the score. Keep local weapons audible
+    // without letting sustained fire bury the groove or stack attenuation.
+    if (!o.pos && settings.sfxVolume > 0) {
+      const impact = name === 'hullHit' || name === 'shieldHit' || name === 'death';
+      const alert = name === 'lockSolid' || name === 'tierUp' || name === 'killConfirm';
+      const depth = impact ? 0.54 : alert ? 0.4 : o.bus !== 'ui' && (o.gain ?? 1) > 0.5 ? 0.18 : 0;
+      this.duck = Math.max(this.duck, depth);
+    }
   }
 
   /** Non-positional looped sound (lock tone, missile alarm). */
@@ -260,12 +267,16 @@ export class AudioEngine {
     const ctx = this.ctx;
     if (!ctx || !this.ready) return;
     if (!state || !state.alive) {
-      if (this.engineNodes) this.engineNodes.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1);
+      if (this.engineNodes) {
+        this.engineNodes.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1);
+        this.engineNodes.boost.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+      }
       return;
     }
     if (this.engineNodes && this.engineNodes.faction !== state.faction) {
       const e = this.engineNodes;
       e.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+      e.boost.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
       setTimeout(() => { e.oscA.stop(); e.oscB.stop(); e.lfo.stop(); e.boostSrc.stop(); }, 300);
       this.engineNodes = null;
     }
@@ -304,8 +315,12 @@ export class AudioEngine {
   /** per-frame: release music duck */
   update(dt: number): void {
     if (!this.ctx) return;
-    this.duck = Math.max(0, this.duck - dt * 0.6);
-    this.musicDuck.gain.setTargetAtTime(1 - this.duck * 0.5, this.ctx.currentTime, 0.1);
+    const warning = this.loops.has('missileAlarm') ? 0.68 : 0;
+    const depth = settings.sfxVolume > 0 ? Math.max(this.duck, warning) : 0;
+    const gain = this.musicDuck.gain;
+    const target = 1 - depth * 0.5;
+    gain.setTargetAtTime(target, this.ctx.currentTime, target < gain.value ? 0.018 : 0.12);
+    this.duck = Math.max(0, this.duck - dt * 1.65);
   }
 
   stopAllLoops(): void {
