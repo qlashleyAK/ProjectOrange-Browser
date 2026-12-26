@@ -65,12 +65,16 @@ expectation fails until the bug is fixed. After the fix it doubles as a regressi
 | `fire` `ms` `button?` | holds `left` (primary) or `right` (lock / secondary) |
 | `wait` `ms` · `screenshot` `name` · `noErrors` | pause, capture, assert a clean console |
 | `touch` `points` `ms` | fingers down together (`at`: selector or `[x, y]`, optional `dx`/`dy` slide), e.g. stick + FIRE — needs `device` |
+| `laser` `text` `hand?` | points a controller at the control in the headset's menu whose label or id starts with `text`, and pulls the trigger — needs `xr` |
+| `pads` `left?` `right?` `ms` | holds controls of the Touch controllers together: `stick` (`[right, down]`, -1..1) and `press` (`trigger`, `grip`, `stick`, `lower`, `upper`) — needs `xr` |
+| `head` `yaw?` `pitch?` `at?` | turns the pilot's head to degrees left and up, and moves it to `[right, up, back]` meters from where it began — needs `xr` |
 
 Expressions are JavaScript evaluated in the page, with these names in scope:
 - `p`: `window.orange.probe()` (see `packages/client/src/main.ts`), with fields `version`, `mode`
   (`menu`/`practice`/`quick`/`private`), `menu` (open screen or null), `arena`, `phase`, `alive`,
   `classId`, `hull`, `shield`, `power`, `tier`, `pos`, `speed`, `kills`, `deaths`, `ships`, `bots`,
-  `humans`, `fps`, `ping`, `paused`, `pointerLocked`, …
+  `humans`, `fps`, `ping`, `paused`, `pointerLocked`, `vr` (`ready`, `presenting`, and `screen`, the page
+  of the menu in the headset or null), …
 - `m`: states saved by `mark`
 - `dist(a, b)`: metres between two positions
 
@@ -79,6 +83,7 @@ Top-level options:
 - `query`: for example `"?room=ABCDE"`.
 - `viewport`: default `[1280, 720]`.
 - `device`: a Playwright device to emulate, such as `"Pixel 7 landscape"`. It brings touch, a mobile user agent and the device's viewport, and the game then picks touch controls on its own. See `mobile-smoke`.
+- `xr`: `true` to wear an emulated Meta Quest 3 with its Touch controllers ([IWER](https://github.com/meta-quest/immersive-web-emulation-runtime)). Click `Enter VR` on the page, then use the three steps above; screenshots show what the left eye sees. Ids in the headset's menu are listed in `src/vr/screens.ts`: `ship-scythe`, `map-gyre`, `bots-easy`, …. See `vr-smoke`.
 - `allowConsoleErrors`: regexes for console noise this scenario should ignore.
 
 ## Limits: headless runs are slower than real hardware

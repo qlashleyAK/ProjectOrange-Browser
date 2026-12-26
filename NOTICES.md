@@ -5,7 +5,8 @@ third-party software it builds on, per those projects' license terms.
 
 License census of the dependency tree (generated from `pnpm-lock.yaml` +
 the npm registry, 2026-10-18): 67 MIT, 3 Apache-2.0, 1 Zlib, 0 copyleft.
-Added since: `n8ao` (ISC, 2026-11-08).
+Added since: `n8ao` (ISC, 2026-11-08); `iwer` (MIT) with `gl-matrix` (MIT) and
+`webxr-layers-polyfill` (Apache-2.0), for tests only (2026-12-24).
 
 ## Notable dependencies
 
@@ -22,6 +23,7 @@ Added since: `n8ao` (ISC, 2026-11-08).
 | [ws](https://github.com/websockets/ws) (`ws`, `@types/ws`) | MIT | multiplayer transport |
 | [tween.js](https://github.com/tweenjs/tween.js) | MIT | animation |
 | [tsx](https://github.com/privatenumber/tsx) | MIT | dev runner |
+| [IWER](https://github.com/meta-quest/immersive-web-emulation-runtime) (`iwer`) | MIT; its `webxr-layers-polyfill` is Apache-2.0 | emulated headset for the repro harness; not shipped |
 
 ## Fonts
 

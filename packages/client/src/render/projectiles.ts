@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { MissileView, PickupView, ProjView } from '../view';
 import type { Effects } from './effects';
+import { GLOW_OUT } from './output';
 
 const MAX_PROJ = 600;
 const _m = new THREE.Matrix4();
@@ -65,6 +66,7 @@ class Streaks {
           float peak = max(vTint.r, max(vTint.g, vTint.b));
           vec3 col = vTint * (sheath * sheath * 1.8 + thread * 1.6) + mix(vTint, vec3(peak), .7) * thread * 1.5;
           gl_FragColor = vec4(col * body, 1.);
+          ${GLOW_OUT}
         }`,
     }));
     this.mesh.frustumCulled = false;
@@ -151,11 +153,15 @@ function ribbonMesh(): THREE.Mesh {
     vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
     vertexShader: 'attribute float side; varying float vSide; varying vec3 vCol; void main(){ vSide = side; vCol = color; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }',
     // a bright thread down a soft ribbon, so the trail has no hard edge
-    fragmentShader: 'varying float vSide; varying vec3 vCol; void main(){ float d = abs(vSide); gl_FragColor = vec4(vCol * ((1. - d) * (1. - d) + 1.6 * smoothstep(.3, .0, d)), 1.); }',
+    fragmentShader: `varying float vSide; varying vec3 vCol; void main(){ float d = abs(vSide); gl_FragColor = vec4(vCol * ((1. - d) * (1. - d) + 1.6 * smoothstep(.3, .0, d)), 1.);
+      ${GLOW_OUT}
+      }`,
   }));
   mesh.frustumCulled = false;
   return mesh;
 }
+
+const blankTrail = (): Trail => ({ mesh: ribbonMesh(), hist: new Float32Array(TRAIL_SAMPLES * 3), count: 0, color: new THREE.Color(), width: 1, lastSeen: 0, fade: -1, smokeT: 0 });
 
 /** Missiles: a bright body, a camera-facing ribbon, and a short smoke wake. The ribbon fades for 1.5 s after impact. */
 export class MissileRenderer {
@@ -176,13 +182,18 @@ export class MissileRenderer {
     this.bodies.frustumCulled = false;
     this.bodies.count = 0;
     scene.add(this.bodies, this.flames.mesh, this.group);
+    // one ribbon is there from the start, so its shader is compiled with the scene and not when the first missile flies
+    const spare = blankTrail();
+    spare.mesh.visible = false;
+    this.group.add(spare.mesh);
+    this.pool.push(spare);
   }
 
   private trail(id: number, color: number, width: number): Trail {
     let t = this.trails.get(id);
     if (t) return t;
-    t = this.pool.pop();
-    if (!t) t = { mesh: ribbonMesh(), hist: new Float32Array(TRAIL_SAMPLES * 3), count: 0, color: new THREE.Color(), width, lastSeen: 0, fade: -1, smokeT: 0 };
+    t = this.pool.pop() ?? blankTrail();
+    t.mesh.visible = true;
     t.count = 0;
     t.fade = -1;
     t.width = width;

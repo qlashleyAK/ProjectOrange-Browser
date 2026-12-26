@@ -35,7 +35,8 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #04100f; color: var(--pith); font: 500 17px/1.3 var(--ui); font-variant-numeric: tabular-nums; user-select: none; }
 button, input, select { font: inherit; color: inherit; }
 canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
-#hud { position: fixed; inset: 0; pointer-events: none; }
+/* above the canvas wherever that is in the page: a WebXR emulator puts it back at the end */
+#hud { position: fixed; inset: 0; pointer-events: none; z-index: 1; }
 #hud .interactive, #hud button, #hud input, #hud select, #hud label { pointer-events: auto; }
 .orange { color: var(--flesh); }
 .hidden { display: none !important; }
@@ -526,3 +527,10 @@ canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 .touch-ui .killfeed div:nth-last-child(n+3) { display: none; }
 .touch-ui .pw-timer { bottom: 122px; } .touch-ui .subtitle { bottom: 130px; }
 .touch-ui .banner { font-size: 36px; top: 98px; } .touch-ui .banner small { font-size: 17px; margin-top: 5px; }
+
+/* The game is in the headset: the page behind it only says so. */
+.in-vr #hud { visibility: hidden; }
+.in-vr::after {
+  content: 'Flying in the headset'; position: fixed; inset: auto 0 6vh; z-index: 5; text-align: center;
+  font: 600 22px 'Barlow Condensed', sans-serif; color: var(--pith);
+}

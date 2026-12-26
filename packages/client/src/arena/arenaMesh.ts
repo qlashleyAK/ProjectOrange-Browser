@@ -7,6 +7,7 @@ import {
   type ArenaData, type Axis, type Mover, type Prop, type Slab, type Theme, type V3,
 } from '@orange/shared';
 import { dressArena, rotorTrim } from './scenery';
+import { GLOW_OUT } from '../render/output';
 import { ArenaMaterials } from './materials';
 
 export interface RoomLightSpec { room: string; pos: THREE.Vector3; color: THREE.Color; intensity: number; distance: number; decay: number }
@@ -894,6 +895,7 @@ function safeZoneMaterial(): THREE.ShaderMaterial {
         // Both faces stack at the silhouette, so the peak stays under the bloom threshold.
         float a = (rim * 0.26 + bands * (0.02 + f * 0.1) + 0.008) * smoothstep(4.0, 18.0, dist);
         gl_FragColor = vec4(uColor * a * 1.6, a);
+        ${GLOW_OUT}
       }`,
   });
 }

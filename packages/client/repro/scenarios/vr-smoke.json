@@ -1,0 +1,175 @@
+{
+  "name": "Headset: into the cockpit, fly, pause, leave",
+  "description": "A pilot with a Quest 3 enters VR from the page and never needs the page again until they take the headset off: settings and a practice match from the menu around the cockpit, flight and guns on the Touch controllers, both sticks held in for the pause menu, and out. CI runs this on every push.",
+  "xr": true,
+  "viewport": [560, 600],
+  "settings": {
+    "arena": "hollowdeep",
+    "botSkill": "easy",
+    "lastClass": "dart"
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "until": "p.menu === 'main' && p.vr.ready",
+      "timeoutMs": 90000
+    },
+    {
+      "do": "click",
+      "text": "Enter VR"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.vr.presenting && p.vr.screen === 'main'",
+      "timeoutMs": 60000
+    },
+    {
+      "do": "screenshot",
+      "name": "menu-in-the-cockpit"
+    },
+    {
+      "do": "laser",
+      "text": "Settings"
+    },
+    {
+      "do": "expect",
+      "that": "p.vr.screen === 'settings'",
+      "label": "a laser and its trigger work the menu"
+    },
+    {
+      "do": "pads",
+      "left": {
+        "press": [
+          "upper"
+        ]
+      },
+      "ms": 100
+    },
+    {
+      "do": "expect",
+      "that": "p.vr.screen === 'main'",
+      "label": "the upper button goes back"
+    },
+    {
+      "do": "laser",
+      "text": "ship-scythe",
+      "hand": "left"
+    },
+    {
+      "do": "laser",
+      "text": "Practice vs bots"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.mode === 'practice' && p.alive === true && p.vr.screen === null",
+      "timeoutMs": 120000
+    },
+    {
+      "do": "expect",
+      "that": "p.classId === 'scythe' && p.ships >= 6 && !p.touchControls",
+      "label": "in the ship that was picked, with bots around"
+    },
+    {
+      "do": "head",
+      "yaw": 40,
+      "pitch": -25,
+      "at": [
+        0.08,
+        -0.04,
+        -0.1
+      ]
+    },
+    {
+      "do": "screenshot",
+      "name": "looking-around"
+    },
+    {
+      "do": "head"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.phase === 'inProgress'",
+      "timeoutMs": 60000
+    },
+    {
+      "do": "mark",
+      "as": "start"
+    },
+    {
+      "do": "pads",
+      "left": {
+        "stick": [
+          0,
+          -1
+        ]
+      },
+      "right": {
+        "stick": [
+          0.4,
+          0
+        ],
+        "press": [
+          "trigger"
+        ]
+      },
+      "ms": 2500
+    },
+    {
+      "do": "expect",
+      "that": "dist(p.pos, m.start.pos) > 3",
+      "label": "the left stick flies the ship"
+    },
+    {
+      "do": "screenshot",
+      "name": "in-flight"
+    },
+    {
+      "do": "pads",
+      "left": {
+        "press": [
+          "stick"
+        ]
+      },
+      "right": {
+        "press": [
+          "stick"
+        ]
+      },
+      "ms": 900
+    },
+    {
+      "do": "waitFor",
+      "until": "p.vr.screen === 'pause' && p.paused",
+      "timeoutMs": 10000
+    },
+    {
+      "do": "screenshot",
+      "name": "paused"
+    },
+    {
+      "do": "laser",
+      "text": "Leave match"
+    },
+    {
+      "do": "waitFor",
+      "until": "p.mode === 'menu' && p.vr.screen === 'main'",
+      "timeoutMs": 10000
+    },
+    {
+      "do": "laser",
+      "text": "Leave VR"
+    },
+    {
+      "do": "waitFor",
+      "until": "!p.vr.presenting && p.menu === 'main'",
+      "timeoutMs": 10000
+    },
+    {
+      "do": "screenshot",
+      "name": "back-on-the-page"
+    },
+    {
+      "do": "noErrors"
+    }
+  ]
+}

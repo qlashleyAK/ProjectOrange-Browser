@@ -28,6 +28,35 @@ export const QUALITY: Record<Quality, QualityProfile> = {
   high: { bloom: true, scale: 1, dynamicLights: 4, debris: true, particles: 1.5, maxDpr: 2, shadows: 1024, ao: true, dust: true },
 };
 
+/** What a headset flies with, whatever the page is set to: only the parts that aren't about the composer count (vr/). */
+export const HEADSET: QualityProfile = { bloom: false, scale: 1, dynamicLights: 4, debris: true, particles: 0.7, maxDpr: 1, shadows: 0, ao: false, dust: true };
+
+/**
+ * The canvas needs no multisampling: the composer draws off screen and SMAA finishes the frame. A headset has no
+ * composer (vr/), so its buffers do, and three decides that from the canvas's `antialias` attribute, read once when
+ * it is built. Answer yes to that one read and leave the canvas as it is.
+ */
+function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
+  const own = canvas as { getContext?: unknown };
+  let gl: { getContextAttributes?: unknown } | null = null;
+  own.getContext = (type: '2d', attributes?: CanvasRenderingContext2DSettings) => {
+    const context = HTMLCanvasElement.prototype.getContext.call(canvas, type, attributes);
+    if (context) {
+      gl = context as { getContextAttributes?: unknown };
+      const actual = (context as unknown as WebGL2RenderingContext).getContextAttributes();
+      gl.getContextAttributes = () => ({ ...actual, antialias: true });
+    }
+    return context;
+  };
+  try {
+    return new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: true });
+  } finally {
+    // both overrides sit on the instances, so deleting them uncovers the real methods
+    delete own.getContext;
+    if (gl) delete (gl as { getContextAttributes?: unknown }).getContextAttributes;
+  }
+}
+
 export class Renderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -40,7 +69,7 @@ export class Renderer {
   private bloom: BloomEffect;
   private grades = [new GradeEffect(), new GradeEffect()];
   private environments = new Map<Look, THREE.Texture>();
-  private look: Look = HANGAR_LOOK;
+  look: Look = HANGAR_LOOK;
   /** drawn over everything, after grading; null = nothing */
   overlay: Overlay | null = null;
   quality: Quality = 'default';
@@ -48,7 +77,7 @@ export class Renderer {
   private qualityListeners = new Set<(p: QualityProfile) => void>();
 
   constructor(readonly canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: true });
+    this.renderer = createRenderer(canvas);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.info.autoReset = false;
@@ -126,7 +155,11 @@ export class Renderer {
     return look;
   }
 
+  /** True while a headset is showing frames. three owns the drawing buffer then, and `renderXr` replaces `render`. */
+  get presenting(): boolean { return this.renderer.xr.isPresenting; }
+
   resize(): void {
+    if (this.presenting) return; // called again when the session ends
     const w = window.innerWidth, h = window.innerHeight;
     const dpr = Math.min(window.devicePixelRatio || 1, this.profile.maxDpr) * this.profile.scale;
     this.renderer.setPixelRatio(dpr);
@@ -153,6 +186,12 @@ export class Renderer {
     this.renderer.info.reset();
     this.composer.render(dt);
     this.overlay?.render(this.renderer);
+  }
+
+  /** Straight into the headset's buffers, both eyes. The grade runs inside the materials there (vr/grade.ts). */
+  renderXr(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+    this.renderer.info.reset();
+    this.renderer.render(scene, camera);
   }
 
   get drawCalls(): number { return this.renderer.info.render.calls; }

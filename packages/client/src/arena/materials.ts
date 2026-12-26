@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import type { PropMaterial, Theme } from '@orange/shared';
+import { SOLID_OUT } from '../render/output';
 
-const NOISE = /* glsl */ `
+/** What the surfaces are made of. vr/volume.ts has a stand-in for headsets, with the same names. */
+export const NOISE = /* glsl */ `
 float pa_hash(vec3 p3) { p3 = fract(p3 * .1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
 float pa_noise(vec3 x) {
   vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
@@ -103,7 +105,7 @@ const GRAIN: Record<GrainAxis, string> = {
 };
 
 /** Per-surface detail, modulating `diffuseColor` and setting `detail` (roughness wobble) and `height` (bump). */
-function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
+export function surfaceGlsl(o: ArenaMatOpts, panel: string): string {
   switch (o.surface) {
     case 'minerock': return `
       // blasted rock: tilted facets with dark joints between them, broad tone, strata, grit, seepage down the walls
@@ -372,6 +374,8 @@ export function arenaMaterial(o: ArenaMatOpts): THREE.MeshStandardMaterial {
     name: o.name, color: o.color, metalness: o.metal ?? (o.surface === 'rock' ? 0.05 : 0.55), roughness: o.rough ?? (o.surface === 'rock' ? 0.92 : 0.6),
     emissive: o.emissive ?? 0x000000, emissiveIntensity: o.emissiveIntensity ?? 1,
   });
+  // a headset draws the same surface its own way (vr/lite.ts)
+  mat.userData.arena = o;
   const panel = (o.panel ?? 3).toFixed(2);
   const space = o.objectSpace
     ? 'vWPos = position;\nvWNormal = normalize(normal);'
@@ -490,6 +494,7 @@ function skyline(forest: boolean, boundary: boolean, clock: THREE.IUniform<numbe
         col += vec3(.09,.27,.52)*pa_grid(uv,10.,.14)*(1.-smoothstep(8.,48.,distance(cameraPosition,vW)));
         ` : ''}
         gl_FragColor = vec4(col,1.);
+        ${SOLID_OUT}
       }`,
   });
 }
@@ -499,6 +504,11 @@ export function glowMaterial(color: number, intensity: number, name = 'glow'): T
 }
 
 /** Lit from inside: each facet glows by how edge-on it is, so the shards keep their planes instead of going flat. */
+export const CRYSTAL_GLOW = `
+        float graze = 1. - abs(dot(normalize(vViewPosition), normal));
+        float plane = .5 + .5 * dot(normal, vec3(.28, .84, .46));
+        totalEmissiveRadiance *= .1 + .34 * plane * plane + 1.25 * pow(graze, 3.);
+        totalEmissiveRadiance += vec3(.5) * pow(graze, 7.);`;
 function crystalMaterial(color: number): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     name: 'p-crystal', color, metalness: 0.15, roughness: 0.12, emissive: color, emissiveIntensity: 1.5, flatShading: true,
@@ -506,11 +516,7 @@ function crystalMaterial(color: number): THREE.MeshStandardMaterial {
   mat.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= .45;')
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        float graze = 1. - abs(dot(normalize(vViewPosition), normal));
-        float plane = .5 + .5 * dot(normal, vec3(.28, .84, .46));
-        totalEmissiveRadiance *= .1 + .34 * plane * plane + 1.25 * pow(graze, 3.);
-        totalEmissiveRadiance += vec3(.5) * pow(graze, 7.);`);
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>${CRYSTAL_GLOW}`);
   };
   mat.customProgramCacheKey = () => 'arena-crystal';
   return mat;

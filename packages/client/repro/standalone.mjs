@@ -13,7 +13,8 @@ const { output } = await build({
   build: { write: false, target: 'es2022', assetsInlineLimit: () => true, rollupOptions: { input: resolve(root, 'src/main.ts'), output: { codeSplitting: false } } },
 });
 const entry = output.find((part) => part.type === 'chunk' && part.isEntry);
-if (!entry || entry.imports.length || entry.dynamicImports.length) throw new Error('Standalone build must fit in one script');
+// what the page fetches on demand (the cockpit, src/vr/entry.ts) is in the script too, which then lists itself
+if (!entry || [...entry.imports, ...entry.dynamicImports].some((name) => name !== entry.fileName)) throw new Error('Standalone build must fit in one script');
 const js = entry.code;
 const css = output.find((part) => part.fileName.endsWith('.css')).source;
 const html = (await readFile(resolve(root, 'index.html'), 'utf8')).replace(

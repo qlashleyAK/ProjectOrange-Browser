@@ -14,6 +14,15 @@ const JOY_RADIUS = 160;
 const BLOCKED = new Set(['Tab', 'Space', 'ShiftLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyZ', 'KeyF', 'KeyV',
   'KeyR', 'KeyG', 'KeyX', 'KeyC', 'KeyH', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
+/** Raw stick and button state from the cockpit's hand controllers (vr/controls.ts). Axes run -1..1, y up. */
+export interface HeadsetFlight {
+  right: number; fwd: number; up: number; yaw: number; pitch: number; roll: number;
+  /** share of the ship's turn rate that full stick asks for */
+  turn: number;
+  flags: number;
+}
+export interface HeadsetInput { flight(): HeadsetFlight }
+
 /** Keyboard + pointer-lock mouse + gamepad, sampled once per simulation tick into an InputCmd. */
 export class InputManager {
   private keys = new Set<string>();
@@ -31,6 +40,8 @@ export class InputManager {
   touch = { x: 0, y: 0, up: 0, held: 0 };
   private tdx = 0;
   private tdy = 0;
+  /** set while the pilot is in a headset: flies the ship, and keeps the page from grabbing the mouse */
+  headset: HeadsetInput | null = null;
   assist = settings.assistDefault;
   enabled = false;
   lastDevice: 'kbm' | 'pad' = 'kbm';
@@ -55,7 +66,7 @@ export class InputManager {
 
   get pointerLocked(): boolean { return document.pointerLockElement === this.canvas; }
   requestLock(): void {
-    if (this.pointerLocked || touchMode()) return; // touch looks by dragging; no pointer lock on phones
+    if (this.pointerLocked || touchMode() || this.headset) return; // touch looks by dragging; no pointer lock on phones
     const p = this.canvas.requestPointerLock?.() as unknown;
     if (p instanceof Promise) p.catch(() => { /* user gesture required */ });
   }
@@ -187,6 +198,13 @@ export class InputManager {
         fwd += pad.fwd; right += pad.right; up += pad.up;
         yaw += pad.yaw * sens; pitch += pad.pitch * sens; roll += pad.roll;
         flags |= pad.flags;
+      }
+      const vr = this.headset?.flight();
+      if (vr) {
+        const [mx, my] = this.stick(vr.right, vr.fwd), [rx, ry] = this.stick(vr.yaw, vr.pitch);
+        right += mx; fwd += my; up += vr.up;
+        yaw += rx * vr.turn; pitch += ry * vr.turn; roll += vr.roll;
+        flags |= vr.flags;
       }
       // touch: stick + climb buttons + held buttons; look drags spread over the frame like mouse motion
       const tdx = this.tdx * share, tdy = this.tdy * share;

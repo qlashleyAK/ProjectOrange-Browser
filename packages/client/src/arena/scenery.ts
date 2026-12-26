@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ArenaData, Prop } from '@orange/shared';
+import { GLOW_OUT, SOLID_OUT } from '../render/output';
 import type { ArenaMaterials } from './materials';
 
 type AddGeometry = (zone: string, mat: THREE.Material, geom: THREE.BufferGeometry) => void;
@@ -28,6 +29,7 @@ function lightWells(sources: THREE.Matrix4[], tint: number): THREE.InstancedMesh
         float front = max(0.,dot(normalize(vNormalVS),normalize(vEye)));
         float a = front*front*vHeight*vHeight*smoothstep(1.,9.,length(vEye));
         gl_FragColor = vec4(uTint, a*.19);
+        ${GLOW_OUT}
       }`,
   });
   const geo = new THREE.CylinderGeometry(.13, 1, 1, 16, 1, true).translate(0,-.5,0);
@@ -84,6 +86,7 @@ function fronds(props: Prop[], clock: THREE.IUniform<number>): THREE.Mesh {
         vec3 col = mix(vec3(.006,.013,.045),tip,vTone.x*vTone.x);
         col += tip*1.3*smoothstep(.81,.99,vTone.x);
         gl_FragColor = vec4(mix(col,vec3(.006,.019,.036),smoothstep(60.,520.,vDist)),1.);
+        ${SOLID_OUT}
       }`,
   }));
   mesh.name = 'glow-fronds';

@@ -35,8 +35,30 @@ back.
 - **Bots that backfill** every match — full game offline, no server needed
 - **Rooms 2–8, join by link**, private rooms, quickmatch fills the fullest room
 - **Powerups** rotating every 30 seconds per map
+- **VR on Meta Quest 3**: the same matches, flown from inside the cockpit
 - **Under 5 MB** initial download — ships and arena are generated in code, not assets
 - Deterministic shared sim (Rapier) — the same physics on client, server, and bots
+
+## Fly it in VR
+
+On a Quest 3, open [projectorange.nexus](https://projectorange.nexus) in the
+browser and press **Enter VR**. You sit in your ship's cockpit: the instruments
+are on the dashboard, the menus hang in front of you, and turning your head
+looks around without turning the ship. There is nothing to install here either.
+
+| | Left controller | Right controller |
+|---|---|---|
+| Stick | Fly forward, back, left, right | Turn; forward is nose up |
+| Stick click | Boost | Repel |
+| Trigger | Hold to lock, let go to fire missiles | Guns |
+| Grip | Down | Up |
+| Lower button (X, A) | Roll left | Dodge |
+| Upper button (Y, B) | Roll right | Class ability |
+
+Both grips together brake. Hold both sticks in for the menu, where you can also
+set comfort and turn speed, or swap hands. Quick Match, the daily challenge,
+practice and invite links all work from the cockpit. Ranked, private rooms by
+code, leaderboards and your profile are on the page.
 
 ## Run it locally
 
@@ -51,7 +73,17 @@ pnpm repro practice-smoke     # headless Chromium plays a scripted client scenar
 ```
 
 Requires a recent Node LTS. The client is desktop Chrome/Edge/Firefox/Safari
-with keyboard+mouse, pointer lock, and gamepad.
+with keyboard+mouse, pointer lock, and gamepad, or a WebXR headset.
+
+To fly a local build on a Quest, connect it by USB with developer mode on and
+forward the port. Browsers allow VR only on HTTPS and on `localhost`, so the
+computer's network address won't do:
+
+```bash
+adb reverse tcp:5173 tcp:5173   # then open http://localhost:5173 on the headset
+```
+
+Without a headset, `pnpm repro vr-smoke` flies a match on an emulated Quest 3.
 
 ## How it's made
 
