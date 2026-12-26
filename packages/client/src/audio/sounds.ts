@@ -160,65 +160,7 @@ export function renderSounds(): Record<SoundName, Float32Array> {
   return s;
 }
 
-// ------------------------------------------------------------------ music
-const NOTE = (n: number) => 440 * Math.pow(2, (n - 69) / 12);
-
-/** Driving synth loop for matches: 8 bars at 124 BPM in A minor (stereo-ish via two channels). */
-export function renderMatchMusic(): [Float32Array, Float32Array] {
-  const bpm = 124, beat = 60 / bpm, bars = 8, len = bars * 4 * beat;
-  const L = buf(len), R = buf(len);
-  const add = (src: Float32Array, at: number, gl: number, gr: number) => {
-    const o = Math.round(at * SR);
-    for (let i = 0; i < src.length && i + o < L.length; i++) { L[i + o]! += src[i]! * gl; R[i + o]! += src[i]! * gr; }
-  };
-  const kick = osc(0.4, (t) => 120 * Math.exp(-t * 18) + 42, 'sine', expDecay(7));
-  const hat = highpass(noiseBurst(0.05, expDecay(70)), 7000);
-  const snare = mix(highpass(noiseBurst(0.2, expDecay(18)), 1500), [osc(0.15, () => 190, 'tri', expDecay(25)), 0.6]);
-  const prog = [57, 57, 53, 53, 48, 48, 55, 55]; // A F C G (bass roots, two bars each... per bar)
-  for (let bar = 0; bar < bars; bar++) {
-    const t0 = bar * 4 * beat;
-    for (let b = 0; b < 4; b++) {
-      add(kick, t0 + b * beat, 0.9, 0.9);
-      add(hat, t0 + b * beat + beat / 2, 0.18, 0.28);
-      if (b % 2 === 1) add(snare, t0 + b * beat, 0.35, 0.3);
-    }
-    const root = prog[bar]! - 24;
-    for (let i = 0; i < 8; i++) {
-      const n = root + [0, 12, 0, 12, 7, 12, 0, 10][i]!;
-      const bass = lowpass(osc(beat / 2, () => NOTE(n), 'saw', adsr(0.005, 0.08, 0.5, 0.05, beat / 2), 0.5), 900);
-      add(bass, t0 + i * beat / 2, 0.55, 0.55);
-    }
-    const chord = [0, 3, 7].map((iv) => prog[bar]! + iv + (iv === 3 && [53, 48].includes(prog[bar]!) ? 1 : 0));
-    for (let k = 0; k < 16; k++) {
-      const n = chord[k % 3]! + 12 + (k % 6 === 5 ? 12 : 0);
-      const arp = lowpass(osc(beat / 4, () => NOTE(n), 'square', adsr(0.003, 0.05, 0.3, 0.05, beat / 4), 0.12), 2600);
-      add(arp, t0 + k * beat / 4, k % 2 ? 0.25 : 0.6, k % 2 ? 0.6 : 0.25);
-    }
-    const pad = lowpass(mix(...chord.map((n) => [osc(4 * beat, () => NOTE(n), 'saw', adsr(0.4, 0.5, 0.6, 0.6, 4 * beat), 0.08), 1] as [Float32Array, number])), 1200);
-    add(pad, t0, 0.5, 0.5);
-  }
-  normalize(L, 0.8); normalize(R, 0.8);
-  return [L, R];
-}
-
-/** Calm menu loop: slow pad + soft bells. */
-export function renderMenuMusic(): [Float32Array, Float32Array] {
-  const len = 16;
-  const L = buf(len), R = buf(len);
-  const chords = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
-  chords.forEach((c, i) => {
-    const pad = lowpass(mix(...c.map((n) => [mix(osc(4.4, () => NOTE(n - 12), 'saw', adsr(1.2, 1, 0.7, 1.5, 4.4), 0.05), osc(4.4, () => NOTE(n) * 1.003, 'tri', adsr(1.2, 1, 0.7, 1.5, 4.4), 0.06)), 1] as [Float32Array, number])), 900);
-    const o = Math.round(i * 4 * SR);
-    for (let k = 0; k < pad.length && k + o < L.length; k++) { L[k + o]! += pad[k]!; R[k + o]! += pad[k]! * 0.9; }
-    for (let j = 0; j < 3; j++) {
-      const b = bell(1.5, NOTE(c[j]! + 12), 3);
-      const ob = Math.round((i * 4 + j * 1.3 + 0.5) * SR);
-      for (let k = 0; k < b.length && k + ob < L.length; k++) { L[k + ob]! += b[k]! * 0.08 * (j % 2 ? 0.5 : 1); R[k + ob]! += b[k]! * 0.08 * (j % 2 ? 1 : 0.5); }
-    }
-  });
-  normalize(L, 0.6); normalize(R, 0.6);
-  return [L, R];
-}
+export { renderMatchMusic, renderMenuMusic } from './music';
 
 // ------------------------------------------------------------------ ambience & reverbs
 export type AmbienceId = 'hub' | 'foundry' | 'dock' | 'reactor' | 'gallery' | 'crusher' | 'tunnel' | 'wind' | 'forest';
